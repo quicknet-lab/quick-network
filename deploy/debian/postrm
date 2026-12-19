@@ -1,0 +1,15 @@
+#!/bin/sh
+# After removal: let systemd forget the unit. Purge also drops the links that
+# enable qnet@ instances at boot; /etc/qnet keeps its configs and keys.
+set -e
+case "$1" in
+remove | purge)
+	if [ "$1" = purge ]; then
+		rm -f /etc/systemd/system/*.wants/qnet@*.service
+	fi
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload || true
+	fi
+	;;
+esac
+exit 0

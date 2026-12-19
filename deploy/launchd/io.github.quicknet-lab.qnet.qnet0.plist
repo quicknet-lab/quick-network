@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  qnet interface qnet0 on macOS: reads /etc/qnet/qnet0.conf.
+    sudo install -m 644 io.github.quicknet-lab.qnet.qnet0.plist /Library/LaunchDaemons/
+    sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.quicknet-lab.qnet.qnet0.plist
+  For another interface, copy this file and replace qnet0 everywhere,
+  file name included.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>io.github.quicknet-lab.qnet.qnet0</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/qnet</string>
+		<string>up</string>
+		<string>qnet0</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Restart after a failure, not after `qnet down` (exit 0). -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>StandardErrorPath</key>
+	<string>/var/log/qnet-qnet0.log</string>
+</dict>
+</plist>

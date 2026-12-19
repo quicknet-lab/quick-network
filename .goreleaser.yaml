@@ -1,0 +1,121 @@
+# Release build: archives and .deb packages for linux amd64 and
+# arm64, an archive for macOS arm64, and SHA256SUMS. Publishing is done by .github/workflows/release.yml
+# after the install tests; locally: goreleaser release --snapshot --clean.
+version: 2
+project_name: qnet
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: linux
+    main: ./cmd/qnet
+    binary: qnet
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: &ldflags
+      - -s -w -X github.com/quicknet-lab/quick-network/internal/version.Commit={{ .FullCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+  # Apple silicon only. The Go linker signs the binary ad hoc, which is
+  # enough to run it; there is no Developer ID signing.
+  - id: darwin
+    main: ./cmd/qnet
+    binary: qnet
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin]
+    goarch: [arm64]
+    flags: [-trimpath]
+    ldflags: *ldflags
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: linux
+    ids: [linux]
+    formats: [tar.gz]
+    name_template: "qnet_{{ .Version }}_linux_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: &file
+          owner: root
+          group: root
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info: *file
+      - src: deploy/systemd/qnet@.service
+        dst: qnet@.service
+        info: *file
+  - id: darwin
+    ids: [darwin]
+    formats: [tar.gz]
+    name_template: "qnet_{{ .Version }}_darwin_{{ .Arch }}"
+    builds_info:
+      owner: root
+      group: wheel
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: LICENSE
+        info: &darwinfile
+          owner: root
+          group: wheel
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info: *darwinfile
+      - src: deploy/launchd/io.github.quicknet-lab.qnet.qnet0.plist
+        dst: io.github.quicknet-lab.qnet.qnet0.plist
+        info: *darwinfile
+
+nfpms:
+  - id: qnet
+    ids: [linux]
+    package_name: qnet
+    file_name_template: "qnet_{{ .Version }}_{{ .Arch }}"
+    formats: [deb]
+    vendor: QuickNet
+    homepage: https://github.com/quicknet-lab/quick-network
+    maintainer: QuickNet <quicknet.cc@gmail.com>
+    description: Private layer-3 overlay network for a known set of Linux hosts, over QUIC.
+    license: MIT
+    section: net
+    priority: optional
+    bindir: /usr/bin
+    scripts:
+      postinstall: deploy/debian/postinst
+      preremove: deploy/debian/prerm
+      postremove: deploy/debian/postrm
+    contents:
+      - src: deploy/systemd/qnet@.service
+        dst: /usr/lib/systemd/system/qnet@.service
+      - dst: /etc/qnet
+        type: dir
+        file_info:
+          mode: 0700
+          owner: root
+          group: root
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+snapshot:
+  # The version lives only in internal/version; a snapshot build gets it
+  # from QNET_VERSION.
+  version_template: "{{ .Env.QNET_VERSION }}-snapshot"
+
+changelog:
+  disable: true
+
+release:
+  disable: true

@@ -1,0 +1,30 @@
+# qnet interface %i: reads /etc/qnet/%i.conf.
+#   systemctl enable --now qnet@qnet0
+[Unit]
+Description=qnet overlay network interface %i
+Documentation=https://github.com/quicknet-lab/quick-network
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/qnet up %i
+Restart=on-failure
+RestartSec=5s
+
+# The control socket /run/qnet/%i.sock. The directory is shared by every
+# qnet@ instance, so it is kept when one of them stops.
+RuntimeDirectory=qnet
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+# Hardening.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

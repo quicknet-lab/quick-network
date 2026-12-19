@@ -1,0 +1,8 @@
+#!/bin/sh
+# Before removal (not before an upgrade): stop the running qnet@ instances,
+# which take their interfaces down.
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+	systemctl stop 'qnet@*.service' || true
+fi
+exit 0

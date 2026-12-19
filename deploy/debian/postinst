@@ -1,0 +1,11 @@
+#!/bin/sh
+# After an install, upgrade or reinstall: let systemd see the new unit and
+# restart the running qnet@ instances so they run the new binary.
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload || true
+	if [ -n "$2" ]; then
+		systemctl try-restart 'qnet@*.service' || true
+	fi
+fi
+exit 0
