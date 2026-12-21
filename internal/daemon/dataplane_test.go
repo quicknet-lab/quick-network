@@ -61,6 +61,8 @@ type fakeSender struct {
 	limit     int
 	connected bool
 	down      map[transport.Key]bool // these keys have no connection
+	addrs     map[transport.Key]netip.AddrPort
+	rtts      map[transport.Key]time.Duration
 	sent      [][]byte
 	to        []transport.Key // the peer of each datagram in sent
 	block     chan struct{}   // when set, Send signals entered and waits for it
@@ -96,6 +98,41 @@ func (f *fakeSender) Connected(k transport.Key) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.connected && !f.down[k]
+}
+
+func (f *fakeSender) RemoteAddrPort(k transport.Key) netip.AddrPort {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.connected || f.down[k] {
+		return netip.AddrPort{}
+	}
+	return f.addrs[k]
+}
+
+func (f *fakeSender) RTT(k transport.Key) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rtts[k]
+}
+
+// setRTT sets the round-trip time of k's connection.
+func (f *fakeSender) setRTT(k transport.Key, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rtts == nil {
+		f.rtts = map[transport.Key]time.Duration{}
+	}
+	f.rtts[k] = d
+}
+
+// setAddr sets the outer address of k's connection.
+func (f *fakeSender) setAddr(k transport.Key, a string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.addrs == nil {
+		f.addrs = map[transport.Key]netip.AddrPort{}
+	}
+	f.addrs[k] = netip.MustParseAddrPort(a)
 }
 
 // setDown marks keys as having no connection.
@@ -351,7 +388,7 @@ func relayPlane(t *testing.T, relayPeer, forwarding bool) (*dataPlane, *fakeDev,
 	if relayPeer {
 		relays = []int{0}
 	}
-	d.setRelays(relays, forwarding)
+	d.setRelays(relays, forwarding, false)
 	return d, dev, tr
 }
 
@@ -492,6 +529,138 @@ func TestForwarding(t *testing.T) {
 	}
 }
 
+// intros returns the introductions among datagrams.
+func intros(t *testing.T, ds [][]byte) []wire.Intro {
+	t.Helper()
+	var out []wire.Intro
+	for _, d := range ds {
+		typ, body, err := wire.Parse(d)
+		if err != nil || typ != wire.TypeIntro {
+			continue
+		}
+		in, err := wire.ParseIntro(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, in)
+	}
+	return out
+}
+
+func TestIntroductions(t *testing.T) {
+	d, dev, tr := relayPlane(t, false, true)
+	d.punch = true
+	tr.setAddr(keyB, "198.51.100.7:40001")
+	tr.setAddr(keyC, "203.0.113.5:51000")
+	run(t, d, dev)
+
+	// The first packet forwarded between B and C introduces them.
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "introductions", func() bool {
+		return len(intros(t, tr.sentTo(keyB))) == 1 && len(intros(t, tr.sentTo(keyC))) == 1
+	})
+	toB, toC := intros(t, tr.sentTo(keyB))[0], intros(t, tr.sentTo(keyC))[0]
+	if toB.Key != keyC || toB.Addr.String() != "203.0.113.5:51000" || toC.Key != keyB || toC.Addr.String() != "198.51.100.7:40001" {
+		t.Fatalf("to B %x %v, to C %x %v", toB.Key[:1], toB.Addr, toC.Key[:1], toC.Addr)
+	}
+	if d.global.Introductions.Load() != 1 {
+		t.Fatalf("introductions %d", d.global.Introductions.Load())
+	}
+
+	// More packets, either way, within 20 s: no new introduction.
+	d.receive(keyC, batchOf(t, ipv4("10.77.0.20", "10.77.0.3", 60)))
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "forwarded", func() bool { return d.global.Forwarded.Load() == 3 })
+	if d.global.Introductions.Load() != 1 {
+		t.Fatal("introduced twice within 20 s")
+	}
+
+	// C's connection is gone and comes back over IPv6: B and C are seen over
+	// different families and never introduced.
+	d.peerDown(keyC)
+	tr.setAddr(keyC, "[2001:db8::5]:51000")
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "forwarded", func() bool { return d.global.Forwarded.Load() == 4 })
+	// Back over IPv4: introduced at once.
+	tr.setAddr(keyC, "203.0.113.5:51002")
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "introduced again", func() bool { return len(intros(t, tr.sentTo(keyB))) == 2 })
+	if d.global.Introductions.Load() != 2 || intros(t, tr.sentTo(keyB))[1].Addr.String() != "203.0.113.5:51002" {
+		t.Fatal("second introduction wrong")
+	}
+
+	// A packet for the relay member itself introduces no one.
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.1", 60)))
+	if d.global.Introductions.Load() != 2 {
+		t.Fatal("introduced on traffic that was not forwarded")
+	}
+}
+
+func TestIntroductionsAligned(t *testing.T) {
+	// B is 800 ms further from the relay than C: C's introduction waits
+	// 400 ms, so both arrive at about the same time.
+	d, dev, tr := relayPlane(t, false, true)
+	d.punch = true
+	tr.setAddr(keyB, "198.51.100.7:40001")
+	tr.setAddr(keyC, "203.0.113.5:51000")
+	tr.setRTT(keyB, time.Second)
+	tr.setRTT(keyC, 200*time.Millisecond)
+	run(t, d, dev)
+	start := time.Now()
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "introduction to B", func() bool { return len(intros(t, tr.sentTo(keyB))) == 1 })
+	if len(intros(t, tr.sentTo(keyC))) != 0 {
+		t.Fatal("introduction to the nearer member not held back")
+	}
+	wait(t, "introduction to C", func() bool { return len(intros(t, tr.sentTo(keyC))) == 1 })
+	if el := time.Since(start); el < 400*time.Millisecond {
+		t.Fatalf("introduction to C after %v, want at least 400ms", el)
+	}
+}
+
+func TestReceiveIntroduction(t *testing.T) {
+	// This member: R is a relay peer, B and C are not.
+	d, _, _ := relayPlane(t, true, false)
+	type got struct {
+		k transport.Key
+		a netip.AddrPort
+	}
+	var calls []got
+	d.introduced = func(k transport.Key, a netip.AddrPort) { calls = append(calls, got{k, a}) }
+	addr := netip.MustParseAddrPort("203.0.113.5:51000")
+	intro := func(k transport.Key) []byte { return wire.AppendIntro(nil, wire.Intro{Key: k, Addr: addr}) }
+
+	d.receive(keyR, intro(keyB))
+	if len(calls) != 1 || calls[0] != (got{keyB, addr}) {
+		t.Fatalf("calls %v", calls)
+	}
+	// Not from a relay peer, about an unknown key, about the relay itself.
+	d.receive(keyB, intro(keyC))
+	d.receive(keyR, intro(transport.Key{99}))
+	d.receive(keyR, intro(keyR))
+	// A bad address.
+	d.receive(keyR, wire.AppendIntro(nil, wire.Intro{Key: keyB, Addr: netip.MustParseAddrPort("127.0.0.1:443")}))
+	if len(calls) != 1 {
+		t.Fatalf("%d calls, want 1", len(calls))
+	}
+	r, b := &d.peers[0].c, &d.peers[1].c
+	if r.Drops[DropBadIntro].Load() != 2 || b.Drops[DropBadIntro].Load() != 1 || r.Drops[DropMalformed].Load() != 1 {
+		t.Fatalf("bad-intro R %d B %d, malformed R %d", r.Drops[DropBadIntro].Load(), b.Drops[DropBadIntro].Load(), r.Drops[DropMalformed].Load())
+	}
+}
+
+func TestNoIntroductionsWithoutPunch(t *testing.T) {
+	d, dev, tr := relayPlane(t, false, true)
+	tr.setAddr(keyB, "198.51.100.7:40001")
+	tr.setAddr(keyC, "203.0.113.5:51000")
+	run(t, d, dev)
+	d.receive(keyB, batchOf(t, ipv4("10.77.0.3", "10.77.0.20", 60)))
+	wait(t, "forwarded", func() bool { return len(tr.sentTo(keyC)) == 1 })
+	if d.global.Introductions.Load() != 0 || len(intros(t, tr.datagrams())) != 0 {
+		t.Fatal("introduced without Punch = true")
+	}
+}
+
 func TestNoForwardingWithoutRelay(t *testing.T) {
 	d, dev, tr := relayPlane(t, false, false)
 	run(t, d, dev)
@@ -530,6 +699,10 @@ func (c *countingSender) Send(transport.Key, []byte) error {
 }
 func (c *countingSender) MaxDatagramSize(transport.Key) int { return 1200 }
 func (c *countingSender) Connected(transport.Key) bool      { return true }
+func (c *countingSender) RemoteAddrPort(transport.Key) netip.AddrPort {
+	return netip.AddrPort{}
+}
+func (c *countingSender) RTT(transport.Key) time.Duration { return 0 }
 
 func TestOutboundAllocations(t *testing.T) {
 	// A packet from TUN to the transport reuses pooled buffers: no

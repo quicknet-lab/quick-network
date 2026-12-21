@@ -28,6 +28,7 @@ type Key [ed25519.PublicKeySize]byte
 var (
 	ErrUnknownPeer  = errors.New("transport: peer is not configured")
 	ErrNotConnected = errors.New("transport: peer is not connected")
+	errUnexpected   = errors.New("transport: handshake from an unexpected address")
 )
 
 // Handler receives transport events. Every callback must return promptly and
@@ -52,6 +53,10 @@ const (
 // alpn is what a passive observer sees.
 const alpn = "h3"
 
+// ExpectFor is how long an address named in an introduction may start a
+// handshake with a member that accepts only expected addresses.
+const ExpectFor = 30 * time.Second
+
 // Transport is a QUIC endpoint restricted to the configured peers.
 type Transport struct {
 	tr      *quic.Transport
@@ -61,20 +66,29 @@ type Transport struct {
 	handler Handler
 	retry   retryLimiter
 
+	mu        sync.Mutex
+	listening bool                         // a listener runs
+	filtered  bool                         // it admits only expected addresses
+	expected  map[netip.AddrPort]time.Time // address -> until when
+	expectFor time.Duration                // ExpectFor; tests shorten it
+	now       func() time.Time             // tests set it
+
 	ctx    context.Context // ends on Close
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
 type peerSlot struct {
-	mu    sync.Mutex
-	conns []*conn                   // in the order they were established
-	send  atomic.Pointer[quic.Conn] // the newest outbound, else the newest inbound
+	mu      sync.Mutex
+	conns   []*conn                   // in the order they were established
+	send    atomic.Pointer[quic.Conn] // the newest outbound, else the newest inbound
+	punched atomic.Bool               // send came from a punch
 }
 
 type conn struct {
 	qc       *quic.Conn
 	outbound bool
+	punched  bool // dialed to, or accepted from, an address named in an introduction
 }
 
 // New builds a transport on pc for the member with key priv that admits only
@@ -88,10 +102,12 @@ func New(pc net.PacketConn, priv ed25519.PrivateKey, name string, peers []ed2551
 		return nil, err
 	}
 	t := &Transport{
-		pc:      pc,
-		cert:    cert,
-		peers:   make(map[Key]*peerSlot, len(peers)),
-		handler: h,
+		pc:        pc,
+		cert:      cert,
+		peers:     make(map[Key]*peerSlot, len(peers)),
+		handler:   h,
+		expectFor: ExpectFor,
+		now:       time.Now,
 	}
 	for _, p := range peers {
 		if len(p) != ed25519.PublicKeySize {
@@ -134,12 +150,73 @@ func quicConfig() *quic.Config {
 	}
 }
 
-// Listen starts accepting connections from configured peers.
+// Listen starts accepting connections from configured peers at any address
+// (an open member).
 func (t *Transport) Listen() error {
-	ln, err := t.tr.Listen(t.serverTLS(), quicConfig())
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.listen(false)
+}
+
+// Expect lets a handshake from addr in for the next ExpectFor and marks a
+// connection with addr as punched. A member that does not listen yet starts
+// listening, but only for expected addresses: any other is refused before
+// TLS, so it never sees this member's certificate.
+func (t *Transport) Expect(addr netip.AddrPort) error {
+	addr = unmap(addr)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	for a, until := range t.expected {
+		if !now.Before(until) {
+			delete(t.expected, a)
+		}
+	}
+	if t.expected == nil {
+		t.expected = make(map[netip.AddrPort]time.Time)
+	}
+	t.expected[addr] = now.Add(t.expectFor)
+	if t.listening {
+		return nil
+	}
+	return t.listen(true)
+}
+
+// isExpected reports whether addr was named in the last ExpectFor.
+func (t *Transport) isExpected(addr net.Addr) bool {
+	ua, ok := addr.(*net.UDPAddr)
+	if !ok {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	until, ok := t.expected[unmap(ua.AddrPort())]
+	return ok && t.now().Before(until)
+}
+
+func unmap(a netip.AddrPort) netip.AddrPort {
+	return netip.AddrPortFrom(a.Addr().Unmap(), a.Port())
+}
+
+// listen starts the listener; call with mu held.
+func (t *Transport) listen(filtered bool) error {
+	if t.listening {
+		return errors.New("transport: already listening")
+	}
+	conf := quicConfig()
+	if filtered {
+		conf.GetConfigForClient = func(info *quic.ClientInfo) (*quic.Config, error) {
+			if !t.isExpected(info.RemoteAddr) {
+				return nil, errUnexpected
+			}
+			return quicConfig(), nil
+		}
+	}
+	ln, err := t.tr.Listen(t.serverTLS(), conf)
 	if err != nil {
 		return err
 	}
+	t.listening, t.filtered = true, filtered
 	t.wg.Go(func() {
 		for {
 			qc, err := ln.Accept(t.ctx)
@@ -164,7 +241,7 @@ func (t *Transport) accept(qc *quic.Conn) {
 		qc.CloseWithError(0, "")
 		return
 	}
-	t.add(key, qc, false)
+	t.add(key, qc, false, t.isExpected(qc.RemoteAddr()))
 }
 
 // peerKey returns the key of the certificate the peer presented, or false
@@ -184,9 +261,9 @@ func peerKey(qc *quic.Conn) (Key, bool) {
 // add registers a connection and serves its datagrams until it closes. A peer
 // keeps at most one connection per direction: a new one
 // replaces the older one, which is closed.
-func (t *Transport) add(key Key, qc *quic.Conn, outbound bool) {
+func (t *Transport) add(key Key, qc *quic.Conn, outbound, punched bool) {
 	slot := t.peers[key]
-	c := &conn{qc: qc, outbound: outbound}
+	c := &conn{qc: qc, outbound: outbound, punched: punched}
 	var old *conn
 	slot.mu.Lock()
 	for i, o := range slot.conns {
@@ -230,18 +307,24 @@ func (t *Transport) add(key Key, qc *quic.Conn, outbound bool) {
 
 // pick sets the connection to send on. Call with mu held.
 func (s *peerSlot) pick() {
-	var in, out *quic.Conn
+	var in, out *conn
 	for _, c := range s.conns {
 		if c.outbound {
-			out = c.qc
+			out = c
 		} else {
-			in = c.qc
+			in = c
 		}
 	}
 	if out == nil {
 		out = in
 	}
-	s.send.Store(out)
+	if out == nil {
+		s.send.Store(nil)
+		s.punched.Store(false)
+		return
+	}
+	s.send.Store(out.qc)
+	s.punched.Store(out.punched)
 }
 
 func (t *Transport) changed(key Key) {
@@ -253,6 +336,16 @@ func (t *Transport) changed(key Key) {
 // Dial connects to a configured peer at addr. It dials even when the peer
 // already has an inbound connection; the caller decides when to dial.
 func (t *Transport) Dial(ctx context.Context, peer Key, addr netip.AddrPort) error {
+	return t.dial(ctx, peer, addr, false)
+}
+
+// Punch dials a peer at an address named in an introduction; call Expect
+// with addr first, so the peer's own dial to this member gets in too.
+func (t *Transport) Punch(ctx context.Context, peer Key, addr netip.AddrPort) error {
+	return t.dial(ctx, peer, addr, true)
+}
+
+func (t *Transport) dial(ctx context.Context, peer Key, addr netip.AddrPort, punched bool) error {
 	if _, ok := t.peers[peer]; !ok {
 		return ErrUnknownPeer
 	}
@@ -265,8 +358,15 @@ func (t *Transport) Dial(ctx context.Context, peer Key, addr netip.AddrPort) err
 		qc.CloseWithError(0, "")
 		return ErrUnknownPeer
 	}
-	t.add(peer, qc, true)
+	t.add(peer, qc, true, punched)
 	return nil
+}
+
+// Punched reports whether the connection in use to the peer came from a
+// punch.
+func (t *Transport) Punched(peer Key) bool {
+	slot, ok := t.peers[peer]
+	return ok && slot.send.Load() != nil && slot.punched.Load()
 }
 
 func (t *Transport) conn(peer Key) (*quic.Conn, error) {
@@ -295,6 +395,21 @@ func (t *Transport) RemoteAddr(peer Key) string {
 		return ""
 	}
 	return qc.RemoteAddr().String()
+}
+
+// RemoteAddrPort returns the peer's outer address on the connection in use
+// (IPv4 unmapped), or the zero value.
+func (t *Transport) RemoteAddrPort(peer Key) netip.AddrPort {
+	qc, err := t.conn(peer)
+	if err != nil {
+		return netip.AddrPort{}
+	}
+	ua, ok := qc.RemoteAddr().(*net.UDPAddr)
+	if !ok {
+		return netip.AddrPort{}
+	}
+	ap := ua.AddrPort()
+	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
 }
 
 // RTT returns the smoothed round-trip time of the connection in use, or 0.

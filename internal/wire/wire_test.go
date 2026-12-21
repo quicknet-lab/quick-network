@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -37,8 +38,9 @@ func TestHeader(t *testing.T) {
 		{0x11, TypeBatch, nil},
 		{0x12, TypeFragment, nil},
 		{0x13, TypePad, nil},
+		{0x14, TypeIntro, nil},
 		{0x10, 0, ErrType},
-		{0x14, 0, ErrType},
+		{0x15, 0, ErrType},
 		{0x1f, 0, ErrType},
 		{0x01, 0, ErrVersion},
 		{0x21, 0, ErrVersion},
@@ -281,6 +283,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte{0x12, 0, 0, 0, 1, 1, 2, 'y'})
 	f.Add([]byte{0x13, 1, 2, 3})
 	f.Add([]byte{0x21})
+	f.Add(AppendIntro(nil, Intro{Key: [KeyLen]byte{1}, Addr: netip.MustParseAddrPort("198.51.100.7:443")}))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var r Reassembler
 		now := time.Unix(0, 0)
@@ -310,9 +313,61 @@ func FuzzParse(f *testing.F) {
 				if r.Pending() > MaxSets {
 					t.Fatal("table over its bound")
 				}
+			case TypeIntro:
+				in, err := ParseIntro(body)
+				if err != nil {
+					continue
+				}
+				if !bytes.Equal(AppendIntro(nil, in), d) {
+					t.Fatal("introduction does not round-trip")
+				}
+				if in.Addr.Port() == 0 || !in.Addr.Addr().IsGlobalUnicast() || in.Addr.Addr().Is4In6() {
+					t.Fatalf("accepted address %v", in.Addr)
+				}
 			}
 		}
 	})
+}
+
+func TestIntro(t *testing.T) {
+	key := [KeyLen]byte{1, 2, 3, 31: 9}
+	for _, a := range []string{"198.51.100.7:443", "192.168.1.5:51820", "[2001:db8::1]:40001", "10.0.0.1:1"} {
+		in := Intro{Key: key, Addr: netip.MustParseAddrPort(a)}
+		d := AppendIntro(nil, in)
+		if len(d) != IntroLen || d[0] != 0x14 {
+			t.Fatalf("%s: %d bytes, header %#x", a, len(d), d[0])
+		}
+		typ, body, err := Parse(d)
+		if err != nil || typ != TypeIntro {
+			t.Fatalf("%s: Parse = %v, %v", a, typ, err)
+		}
+		got, err := ParseIntro(body)
+		if err != nil || got != in {
+			t.Fatalf("%s: ParseIntro = %+v, %v", a, got, err)
+		}
+	}
+	// IPv4 travels as an IPv4-mapped IPv6 address.
+	d := AppendIntro(nil, Intro{Key: key, Addr: netip.MustParseAddrPort("198.51.100.7:443")})
+	if !bytes.Equal(d[33:51], []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 198, 51, 100, 7, 0x01, 0xbb}) {
+		t.Fatalf("address bytes %x", d[33:])
+	}
+
+	for _, a := range []string{
+		"198.51.100.7:0", "0.0.0.0:443", "[::]:443", "127.0.0.1:443", "[::1]:443",
+		"224.0.0.1:443", "[ff02::1]:443", "169.254.1.1:443", "[fe80::1]:443", "255.255.255.255:443",
+	} {
+		d := AppendIntro(nil, Intro{Key: key, Addr: netip.MustParseAddrPort(a)})
+		if _, err := ParseIntro(d[HeaderLen:]); !errors.Is(err, ErrIntro) {
+			t.Errorf("%s accepted", a)
+		}
+	}
+	d = AppendIntro(nil, Intro{Key: key, Addr: netip.MustParseAddrPort("198.51.100.7:443")})
+	long := append(append([]byte(nil), d[HeaderLen:]...), 0)
+	for _, body := range [][]byte{nil, d[HeaderLen : HeaderLen+1], d[HeaderLen : IntroLen-1], long} {
+		if _, err := ParseIntro(body); !errors.Is(err, ErrIntro) {
+			t.Errorf("body of %d bytes accepted", len(body))
+		}
+	}
 }
 
 func FuzzRoundTrip(f *testing.F) {

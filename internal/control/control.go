@@ -47,32 +47,40 @@ type Response struct {
 
 // Show describes the interface and its peers.
 type Show struct {
-	Interface  string            `json:"interface"`
-	Device     string            `json:"device"` // kernel interface (utunN on macOS)
-	PublicKey  string            `json:"public_key"`
-	Address    string            `json:"address"`
-	ListenPort uint16            `json:"listen_port,omitempty"`
-	Relay      bool              `json:"relay,omitempty"`     // this member forwards between its peers
-	Forwarded  uint64            `json:"forwarded,omitempty"` // packets it forwarded
-	Drops      map[string]uint64 `json:"drops,omitempty"`     // drops that belong to no peer
-	Peers      []Peer            `json:"peers"`
+	Interface  string `json:"interface"`
+	Device     string `json:"device"` // kernel interface (utunN on macOS)
+	PublicKey  string `json:"public_key"`
+	Address    string `json:"address"`
+	ListenPort uint16 `json:"listen_port,omitempty"`
+	Relay      bool   `json:"relay,omitempty"`     // this member forwards between its peers
+	Punch      bool   `json:"punch,omitempty"`     // and introduces them to each other
+	Forwarded  uint64 `json:"forwarded,omitempty"` // packets it forwarded
+	// Pairs of peers it introduced to each other.
+	Introductions uint64            `json:"introductions,omitempty"`
+	Drops         map[string]uint64 `json:"drops,omitempty"` // drops that belong to no peer
+	Peers         []Peer            `json:"peers"`
 }
 
 // Peer is one peer in Show.
 type Peer struct {
-	Name       string        `json:"name,omitempty"`
-	PublicKey  string        `json:"public_key"`
-	Endpoint   string        `json:"endpoint,omitempty"`
-	Via        string        `json:"via,omitempty"` // the relay peer it is reached through
-	State      string        `json:"state"`
-	Since      time.Time     `json:"since"`
-	RTT        time.Duration `json:"rtt_ns,omitempty"`
-	RxBytes    uint64        `json:"rx_bytes"`
-	RxPackets  uint64        `json:"rx_packets"`
-	TxBytes    uint64        `json:"tx_bytes"`
-	TxPackets  uint64        `json:"tx_packets"`
-	Fragmented uint64        `json:"fragmented"`
-	ECNMarked  uint64        `json:"ecn_marked"`
+	Name      string    `json:"name,omitempty"`
+	PublicKey string    `json:"public_key"`
+	Endpoint  string    `json:"endpoint,omitempty"`
+	Via       string    `json:"via,omitempty"` // the relay peer it is reached through
+	State     string    `json:"state"`
+	Since     time.Time `json:"since"`
+	// Punched: the direct connection came from an introduction. Punch dials
+	// made on introductions, and those that ended with a direct connection.
+	Punched        bool          `json:"punched,omitempty"`
+	PunchAttempts  uint64        `json:"punch_attempts,omitempty"`
+	PunchSuccesses uint64        `json:"punch_successes,omitempty"`
+	RTT            time.Duration `json:"rtt_ns,omitempty"`
+	RxBytes        uint64        `json:"rx_bytes"`
+	RxPackets      uint64        `json:"rx_packets"`
+	TxBytes        uint64        `json:"tx_bytes"`
+	TxPackets      uint64        `json:"tx_packets"`
+	Fragmented     uint64        `json:"fragmented"`
+	ECNMarked      uint64        `json:"ecn_marked"`
 	// Traffic its connection carried for other peers (as a relay peer, or
 	// forwarded by this relay member); Rx/Tx count only the peer's own.
 	RelayRxBytes   uint64            `json:"relay_rx_bytes,omitempty"`

@@ -252,6 +252,30 @@ func TestRelay(t *testing.T) {
 	}
 }
 
+func TestPunch(t *testing.T) {
+	cfg, err := Parse([]byte(replace(t, "MTU            = 1280", "MTU = 1280\nRelay = true\nPunch = true")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Interface.Punch {
+		t.Fatal("Interface.Punch = false")
+	}
+	cfg, err = Parse([]byte(base(t)))
+	if err != nil || cfg.Interface.Punch {
+		t.Fatalf("Punch absent: %v, %v", err, cfg)
+	}
+	for _, tt := range []struct{ name, conf, want string }{
+		{"without relay", replace(t, "MTU            = 1280", "MTU = 1280\nPunch = true"), "Punch = true needs Relay = true"},
+		{"relay false", replace(t, "MTU            = 1280", "MTU = 1280\nRelay = false\nPunch = true"), "Punch = true needs Relay = true"},
+		{"not a bool", replace(t, "MTU            = 1280", "MTU = 1280\nRelay = true\nPunch = 1"), `Punch "1": want true or false`},
+		{"in a peer", replace(t, "Name       = alpha", "Name = alpha\nPunch = true"), "unknown key Punch"},
+	} {
+		if _, err := Parse([]byte(tt.conf)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: error %v, want %q", tt.name, err, tt.want)
+		}
+	}
+}
+
 func TestErrorPosition(t *testing.T) {
 	_, err := Parse([]byte(replace(t, "MTU            = 1280", "MTU = 9000")))
 	var ce *Error

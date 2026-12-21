@@ -60,6 +60,7 @@ type node struct {
 	inner  string // 10.77.0.N
 	listen bool
 	relay  bool // Relay = true in [Interface]: forwards between its peers
+	punch  bool // Punch = true in [Interface]: introduces the peers it forwards between
 	// relayPeer: the others mark it Relay = true in their [Peer] section.
 	relayPeer bool
 	pub       string
@@ -164,6 +165,9 @@ func (n *node) configure(peers ...*node) {
 	}
 	if n.relay {
 		fmt.Fprintf(&b, "Relay = true\n")
+	}
+	if n.punch {
+		fmt.Fprintf(&b, "Punch = true\n")
 	}
 	for _, p := range peers {
 		fmt.Fprintf(&b, "\n[Peer]\nName = %s\nPublicKey = %s\nAllowedIPs = %s/32\n", p.name, p.pub, p.inner)

@@ -83,7 +83,8 @@ func TestPrintShow(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.Local)
 	var b bytes.Buffer
 	printShow(&b, &control.Show{
-		Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24", ListenPort: 443, Relay: true, Forwarded: 7,
+		Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24", ListenPort: 443, Relay: true, Punch: true, Forwarded: 7,
+		Introductions: 2,
 		Drops: map[string]uint64{"not-ipv4": 4, "no-route": 2},
 		Peers: []control.Peer{
 			{Name: "alpha", PublicKey: "A=", Endpoint: "198.51.100.7:443", State: "up", Since: now.Add(-90 * time.Second),
@@ -92,16 +93,20 @@ func TestPrintShow(t *testing.T) {
 				Drops: map[string]uint64{"spoofed-source": 3}},
 			{PublicKey: "B=", State: "down", Since: now},
 			{Name: "gamma", PublicKey: "C=", Endpoint: "192.168.1.5:443", Via: "alpha", State: "relayed", Since: now,
-				RxBytes: 100, RxPackets: 1, TxBytes: 2048, TxPackets: 2},
+				RxBytes: 100, RxPackets: 1, TxBytes: 2048, TxPackets: 2, PunchAttempts: 3, PunchSuccesses: 1},
+			{Name: "delta", PublicKey: "D=", Endpoint: "203.0.113.5:51000", Punched: true, State: "up", Since: now,
+				PunchAttempts: 1, PunchSuccesses: 1},
 		},
 	}, now)
 	for _, want := range []string{
 		"interface: qnet0\n", "listening port: 443", "drops: no-route 2, not-ipv4 4",
 		"peer: alpha\n", "endpoint: 198.51.100.7:443", "state: up since 2026-12-18 11:58:30 (1m30s ago)",
 		"rtt: 1.23ms", "1.50 KiB received (3 packets), 5.00 MiB sent (9 packets)", "fragmented packets: 1",
-		"drops: spoofed-source 3", "peer: B=\n", "relay: on, 7 packets forwarded",
+		"drops: spoofed-source 3", "peer: B=\n", "relay: on, 7 packets forwarded, 2 introductions\n",
 		"peer: gamma\n  public key: C=\n  endpoint: via alpha\n  state: relayed", "100 B received (1 packets), 2.00 KiB sent (2 packets)",
 		"relayed for other peers: 100 B received (1 packets), 2.00 KiB sent (2 packets)",
+		"hole punching: 3 attempts, 1 succeeded",
+		"peer: delta\n  public key: D=\n  endpoint: 203.0.113.5:51000, direct (punched)\n", "hole punching: 1 attempts, 1 succeeded",
 	} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, b.String())

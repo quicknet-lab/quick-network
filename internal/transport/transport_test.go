@@ -220,6 +220,10 @@ func TestOpenMembersExchangeDatagrams(t *testing.T) {
 	if a.tr.RemoteAddr(keyB) != b.addr.String() {
 		t.Fatalf("RemoteAddr = %q", a.tr.RemoteAddr(keyB))
 	}
+	// The address is unmapped IPv4 even on a dual-stack socket.
+	if ap := b.tr.RemoteAddrPort(keyA); ap.String() != a.addr.String() || !ap.Addr().Is4() {
+		t.Fatalf("RemoteAddrPort = %v, want %v", ap, a.addr)
+	}
 	exchange(t, a, b)
 	if a.tr.RTT(keyB) <= 0 || b.tr.RTT(keyA) <= 0 {
 		t.Fatal("no RTT")
@@ -238,7 +242,7 @@ func TestOpenMembersExchangeDatagrams(t *testing.T) {
 	if err := b.tr.Send(keyA, []byte{0x13}); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Send after down = %v", err)
 	}
-	if b.tr.RTT(keyA) != 0 || b.tr.RemoteAddr(keyA) != "" || b.tr.MaxDatagramSize(keyA) != 0 {
+	if b.tr.RTT(keyA) != 0 || b.tr.RemoteAddr(keyA) != "" || b.tr.RemoteAddrPort(keyA).IsValid() || b.tr.MaxDatagramSize(keyA) != 0 {
 		t.Fatal("state left after down")
 	}
 }

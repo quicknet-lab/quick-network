@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quicknet-lab/quick-network/internal/config"
@@ -20,7 +21,11 @@ import (
 // Transport is what the manager needs from internal/transport.
 type Transport interface {
 	Dial(ctx context.Context, peer transport.Key, addr netip.AddrPort) error
+	// Expect lets the peer's own punch dial from addr in; Punch dials addr.
+	Expect(addr netip.AddrPort) error
+	Punch(ctx context.Context, peer transport.Key, addr netip.AddrPort) error
 	Connected(peer transport.Key) bool
+	Punched(peer transport.Key) bool
 	RemoteAddr(peer transport.Key) string
 }
 
@@ -35,6 +40,7 @@ type Timing struct {
 	BackoffMin     time.Duration
 	BackoffMax     time.Duration
 	DialTimeout    time.Duration // per address, and for one DNS lookup
+	PunchTimeout   time.Duration // one dial to an introduced address
 }
 
 // DefaultTiming returns the intervals used in production.
@@ -44,6 +50,7 @@ func DefaultTiming() Timing {
 		BackoffMin:     time.Second,
 		BackoffMax:     30 * time.Second,
 		DialTimeout:    10 * time.Second,
+		PunchTimeout:   5 * time.Second,
 	}
 }
 
@@ -116,6 +123,9 @@ func (s State) String() string {
 type Status struct {
 	State State
 	Since time.Time // when State last changed
+	// Punch dials made on introductions, and how many of them ended with a
+	// direct connection (in either direction).
+	PunchAttempts, PunchSuccesses uint64
 }
 
 // Config is one peer to manage.
@@ -140,6 +150,9 @@ type peer struct {
 	mu       sync.Mutex
 	status   Status
 	lastGood netip.AddrPort // dialed successfully
+
+	punching atomic.Bool   // a punch dial is in flight
+	punchWon chan struct{} // a punched connection came up while punching
 }
 
 func (p *peer) signal() {
@@ -167,13 +180,18 @@ type Manager struct {
 	log    *slog.Logger
 	peers  map[transport.Key]*peer
 	order  []*peer
+
+	mu      sync.Mutex
+	ctx     context.Context // Run's; nil before Run
+	done    bool            // Run is returning: no new punches
+	punches sync.WaitGroup
 }
 
 // New builds a manager. Call Changed from the transport's handler.
 func New(tr Transport, res Resolver, timing Timing, log *slog.Logger, peers []Config) *Manager {
 	m := &Manager{tr: tr, res: res, timing: timing, log: log, peers: make(map[transport.Key]*peer, len(peers))}
 	for _, c := range peers {
-		p := &peer{Config: c, changed: make(chan struct{}, 1)}
+		p := &peer{Config: c, changed: make(chan struct{}, 1), punchWon: make(chan struct{}, 1)}
 		p.status.Since = time.Now()
 		m.peers[c.Key] = p
 		m.order = append(m.order, p)
@@ -184,8 +202,16 @@ func New(tr Transport, res Resolver, timing Timing, log *slog.Logger, peers []Co
 // Changed records that a connection to the peer came or went. It never
 // blocks.
 func (m *Manager) Changed(k transport.Key) {
-	if p := m.peers[k]; p != nil {
-		p.signal()
+	p := m.peers[k]
+	if p == nil {
+		return
+	}
+	p.signal()
+	if p.punching.Load() && m.tr.Punched(k) {
+		select {
+		case p.punchWon <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -202,11 +228,81 @@ func (m *Manager) Status(k transport.Key) (Status, bool) {
 
 // Run manages every peer until ctx is done.
 func (m *Manager) Run(ctx context.Context) {
+	m.mu.Lock()
+	m.ctx = ctx
+	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range m.order {
 		wg.Go(func() { m.run(ctx, p) })
 	}
 	wg.Wait()
+	m.mu.Lock()
+	m.done = true
+	m.mu.Unlock()
+	m.punches.Wait()
+}
+
+// Introduce acts on an introduction from a relay peer: the peer with key k
+// reached the relay from addr. When the peer has no direct connection and no
+// punch is in flight, it lets the peer's own dial from addr in and dials addr
+// once. A punched address is never remembered as one to dial again: the
+// mapping on the peer's side does not outlive the connection. It never
+// blocks.
+func (m *Manager) Introduce(k transport.Key, addr netip.AddrPort) {
+	p := m.peers[k]
+	if p == nil || m.tr.Connected(k) || !p.punching.CompareAndSwap(false, true) {
+		return
+	}
+	m.mu.Lock()
+	ctx := m.ctx
+	if ctx == nil || m.done {
+		m.mu.Unlock()
+		p.punching.Store(false)
+		return
+	}
+	m.punches.Add(1)
+	m.mu.Unlock()
+	go func() {
+		defer m.punches.Done()
+		defer p.punching.Store(false)
+		m.punch(ctx, p, addr)
+	}()
+}
+
+// punch makes one punch attempt. It succeeds when a punched connection
+// comes up within PunchTimeout in either direction: this member's dial may
+// fail while the peer's dial gets through, e.g. when the peer's dial reached
+// this member before its own introduction and was refused.
+func (m *Manager) punch(ctx context.Context, p *peer, addr netip.AddrPort) {
+	p.set(func(s *Status) { s.PunchAttempts++ })
+	select {
+	case <-p.punchWon: // from an earlier attempt
+	default:
+	}
+	if err := m.tr.Expect(addr); err != nil {
+		m.log.Warn("punch: cannot accept the peer's dial", "peer", p.label(), "err", err)
+		return
+	}
+	dctx, cancel := context.WithTimeout(ctx, m.timing.PunchTimeout)
+	defer cancel()
+	err := m.tr.Punch(dctx, p.Key, addr)
+	if err == nil || m.tr.Punched(p.Key) {
+		p.set(func(s *Status) { s.PunchSuccesses++ })
+		return
+	}
+	select {
+	case <-p.punchWon:
+		p.set(func(s *Status) { s.PunchSuccesses++ })
+		return
+	case <-dctx.Done():
+	}
+	if m.tr.Punched(p.Key) {
+		p.set(func(s *Status) { s.PunchSuccesses++ })
+		return
+	}
+	if ctx.Err() == nil {
+		m.log.Info("punch failed", "peer", p.label(), "addr", addr, "err", err)
+	}
 }
 
 func (m *Manager) run(ctx context.Context, p *peer) {
@@ -328,7 +424,7 @@ func (m *Manager) dial(ctx context.Context, p *peer) error {
 // connected waits while the peer has a connection.
 func (m *Manager) connected(ctx context.Context, p *peer) {
 	p.set(func(s *Status) { s.State = StateUp })
-	m.log.Info("peer up", "peer", p.label(), "endpoint", m.tr.RemoteAddr(p.Key))
+	m.log.Info("peer up", "peer", p.label(), "endpoint", m.tr.RemoteAddr(p.Key), "punched", m.tr.Punched(p.Key))
 	defer func() {
 		p.set(func(s *Status) { s.State = StateDown })
 		if ctx.Err() == nil {

@@ -8,7 +8,9 @@ interface (`qnet0`). You list the members of the network in each member's
 config; members send IP packets to each other directly over QUIC, or
 through a relay member you choose when two of them cannot reach each other,
 and accept nobody else. There is no coordination server, no public directory and no
-discovery: a member is reached only at the address written in the configs.
+discovery: a member is reached only at the address written in the configs, or
+at the address a relay you chose saw it at (see
+[Hole punching](#hole-punching)).
 
 What qnet does not do:
 
@@ -18,7 +20,7 @@ What qnet does not do:
   relay (see [Relay](#relay)), and then only between members of the network.
 - It carries IPv4 only (TCP, UDP, ICMP, anything else over IPv4).
 
-Status: 1.0.0. Linux amd64 and arm64 (tested on Ubuntu 22.04 and 24.04)
+Status: 1.1.0. Linux amd64 and arm64 (tested on Ubuntu 22.04 and 24.04)
 and macOS on Apple silicon.
 
 ## Install
@@ -182,7 +184,8 @@ restart.
 
 A member behind NAT leaves out `ListenPort` and dials the others. Two such
 members cannot dial each other: let them talk through a member that both can
-reach, see [Relay](#relay).
+reach, see [Relay](#relay). That member can also help them connect directly,
+see [Hole punching](#hole-punching).
 
 ## The private key
 
@@ -242,6 +245,7 @@ others.
 | `ListenPort` | no | UDP port to accept connections on, all local addresses, IPv4 and IPv6. Written without a value: 443. A web server on TCP 443 does not get in the way (TCP and UDP ports are separate); only one that serves HTTP/3 on UDP 443 does, and then choose another port. Left out: this member does not listen and only dials out (for hosts behind NAT). |
 | `MTU` | no | Interface MTU, 576–1420. Default 1280. |
 | `Relay` | no | `true` or `false` (default). `true`: this member forwards packets between its peers that cannot reach each other (see [Relay](#relay)). Needs `ListenPort`. |
+| `Punch` | no | `true` or `false` (default). `true`: this relay tells two peers it forwards between each other's outer address, so they can try to connect directly (see [Hole punching](#hole-punching)). Needs `Relay = true`. |
 
 ### `[Peer]` (zero or more, one per other member)
 
@@ -249,7 +253,7 @@ others.
 |---|---|---|
 | `PublicKey` | yes | The peer's public key (`qnet pubkey`). Unique across peers and different from this member's own. |
 | `AllowedIPs` | yes | Comma-separated IPv4 prefixes (usually the peer's one address, `/32`). Packets to these addresses go to this peer; packets from this peer are accepted only from these addresses. Every prefix lies inside the network prefix and has no host bits set; prefixes of different peers do not overlap, and none contains this member's own address. |
-| `Endpoint` | no | Where to reach the peer: `IPv4:port`, `[IPv6]:port` or `hostname:port`. A hostname is resolved at start and again after each failed dial, and every address it returns is tried, so dynamic DNS works. Left out: the peer is reached only when it dials in. |
+| `Endpoint` | no | Where to reach the peer: `IPv4:port`, `[IPv6]:port` or `hostname:port`. A hostname is resolved at start and again after each failed dial, and every address it returns is tried, so dynamic DNS works. Left out: the peer is reached only when it dials in, through a relay, or directly after a relay introduces the two (see [Hole punching](#hole-punching)). |
 | `Name` | no | A label for `qnet show` and the logs, up to 64 printable characters. |
 | `Relay` | no | `true` or `false` (default). `true`: this peer is a relay; peers this member has no connection to are reached through it (see [Relay](#relay)). It must have a direct connection of its own: an `Endpoint`, or a `ListenPort` on this member for the relay to dial in. |
 
@@ -263,8 +267,9 @@ Each pair of members keeps one QUIC connection. When both sides can reach
 each other, one of them (chosen from the keys) dials and the other waits;
 after 10 seconds without a connection the other dials too. A member without
 `ListenPort` always dials, so it needs the peer's `Endpoint`; two members
-without `ListenPort` cannot connect to each other directly, but they can reach
-each other through a relay.
+without `ListenPort` cannot dial each other at a configured address, but they
+can reach each other through a relay, and the relay can help them connect
+directly.
 
 Lost connections are retried after 1 s, then 2, 4, … up to every 30 s. Each
 connection sends a keepalive every 5 s; a connection that hears nothing for
@@ -368,6 +373,67 @@ address. C and A then reach each other through R:
 
 C is in the network only while it can reach R.
 
+### Hole punching
+
+Two members behind NAT that talk through a relay can often connect directly:
+each dials the other at the address the relay sees it at, both at the same
+moment, and most home and office routers then let the other side's packets
+in as replies. Turn it on at the relay, next to `Relay`:
+
+```ini
+[Interface]
+PrivateKeyFile = qnet0.key
+Address        = 10.77.0.1/24
+ListenPort     = 443
+Relay          = true
+Punch          = true
+```
+
+The members need no change: a member running qnet 1.1.0 or newer tries a
+direct connection whenever its relay peer introduces another member to it.
+Members with qnet 1.0.0 drop introductions (counted as `malformed` in their
+`qnet show`) and keep using the relay. The relay itself needs 1.1.0 or
+newer before its config gets `Punch` (an older version refuses the unknown
+key).
+
+- **When.** The relay introduces two members only when it forwards traffic
+  between them: it sends each one the other's outer address and port, as the
+  relay sees them. Members that do not talk to each other never learn each
+  other's address.
+- **Then.** Both members dial each other at once. If a connection comes up
+  within 5 seconds, their traffic goes direct and the relay stops carrying
+  it. If not, the traffic stays on the relay, which tries again after 20 s,
+  30 s, 30 s, 1, 2 and 4 minutes, then every 5 minutes, for as long as it
+  still forwards their traffic.
+- **When the direct path dies** (a network change, a router restart), the
+  traffic is back on the relay within 15 seconds, and the relay introduces
+  the two again.
+- **A member without `ListenPort`** answers nobody until its relay first
+  introduces someone to it. From then on it accepts a direct connection
+  only from an address its relay named in the last 30 seconds; anyone else
+  is refused before the handshake and does not even see the member's public
+  key.
+
+`qnet show` on a member prints a punched peer as
+`endpoint: 198.51.100.20:40312, direct (punched)` and counts
+`hole punching: 3 attempts, 1 succeeded`; on the relay,
+`relay: on, 1520 packets forwarded, 4 introductions` (each time a pair is
+introduced counts once).
+
+It cannot work in these cases, and the two members simply stay on the relay:
+
+- a router that picks a new outer port for every destination (symmetric
+  NAT, found on some mobile and corporate networks);
+- both members behind the same router that does not pass traffic sent to
+  its own outer address back inside: give them each other's local address
+  as `Endpoint` instead;
+- UDP blocked between the two;
+- one member reaching the relay over IPv4 and the other over IPv6.
+
+The relay names the address it sees: a member it reaches over a local
+network is named by its local address, which only members on that network
+can reach.
+
 ## Commands
 
 | Command | Does |
@@ -376,7 +442,7 @@ C is in the network only while it can reach R.
 | `qnet pubkey` | Reads a private key on stdin, prints its public key. |
 | `qnet up [--debug] <ifname\|config path>` | Runs the interface in the foreground until SIGINT or SIGTERM, then removes it. `--debug` adds debug logs. |
 | `qnet down <ifname>` | Stops a running interface and waits until it is removed. |
-| `qnet show [ifname]` | Per interface: public key, address, port, and on a relay the forwarded packets. Per peer: state (`up`, `relayed`, `connecting`, `down`), endpoint (or the relay it is reached through), round-trip time, traffic with the peer itself, traffic its connection carried for other peers, fragmented packets, packets marked for congestion and dropped packets by reason. Without `ifname`: every running interface. |
+| `qnet show [ifname]` | Per interface: public key, address, port, and on a relay the forwarded packets and introductions. Per peer: state (`up`, `relayed`, `connecting`, `down`), endpoint (or the relay it is reached through; `direct (punched)` after hole punching), round-trip time, hole punching attempts and successes, traffic with the peer itself, traffic its connection carried for other peers, fragmented packets, packets marked for congestion and dropped packets by reason. Without `ifname`: every running interface. |
 | `qnet version` | Version, commit and build details. |
 
 `down` and `show` talk to the running daemon over `/run/qnet/<ifname>.sock`
@@ -404,6 +470,7 @@ see [macOS](#macos).
 | `bad-packet` | An incoming packet with a broken IPv4 header. |
 | `spoofed-source` | An incoming packet from an address outside that peer's `AllowedIPs`. |
 | `not-for-us` | An incoming packet addressed to someone other than this member, which this member does not forward. |
+| `bad-intro` | An introduction from a peer that is not marked `Relay = true`, or about a key this member does not list. |
 
 When the connection to a peer is slower than the traffic sent to it, qnet
 keeps the peer's send queue short with CoDel (RFC 8289), as Linux does on
@@ -449,7 +516,12 @@ macOS asks for ECN already: `sysctl net.inet.tcp.ecn` prints `1`.
   relay could inject packets that claim to come from those peers. It cannot
   add anyone to your network: a member accepts only addresses of peers its
   own config lists. Make a relay only of a host you trust as much as the
-  members it serves, and keep it updated.
+  members it serves, and keep it updated. With `Punch = true` it also tells
+  members the outer addresses of the members they talk to; a compromised
+  relay could name a wrong address, and then the member sends a few
+  handshake packets there that lead nowhere. A direct connection after hole
+  punching is checked with the same keys as any other, so the relay cannot
+  stand in for a member, and it no longer sees that pair's traffic.
 - **A member can reach your services.** Every member can reach every service
   that listens on this host's `qnet0` address, or on all addresses. If one
   member is compromised, so is that reach. Firewall what each member may use,
@@ -461,10 +533,13 @@ macOS asks for ECN already: `sysctl net.inet.tcp.ecn` prints `1`.
   handshake carries the ALPN `h3`, no server name, and shows that datagrams
   are enabled; the certificates travel encrypted. The listening port answers
   QUIC handshakes from anyone, but completing a session requires a
-  configured key.
+  configured key. A member without `ListenPort` answers nobody, or, once it
+  takes part in hole punching, only the addresses its relay named.
 - **Your addresses stay with your members.** No member's IP address is
   published anywhere: it is known only to the members whose configs list it,
-  and to the networks on the path.
+  and to the networks on the path. With hole punching, a relay also tells a
+  member the outer address of each member it exchanges traffic with through
+  that relay.
 - **The control socket** `/run/qnet/<ifname>.sock` (`/var/run/qnet` on
   macOS) is for root only (mode 0600 in a 0700 directory, and the daemon
   checks the caller's user id).

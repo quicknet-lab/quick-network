@@ -87,10 +87,16 @@ func Run(ctx context.Context, o Options) error {
 	var (
 		dp  *dataPlane
 		mgr *peer.Manager
+		tr  *transport.Transport
 	)
-	tr, err := transport.New(pc, priv, o.Interface+" "+in.Address.String(), peerKeys, transport.Handler{
+	tr, err = transport.New(pc, priv, o.Interface+" "+in.Address.String(), peerKeys, transport.Handler{
 		Datagram: func(k transport.Key, b []byte) { dp.receive(k, b) },
-		Changed:  func(k transport.Key) { mgr.Changed(k) },
+		Changed: func(k transport.Key) {
+			if !tr.Connected(k) {
+				dp.peerDown(k)
+			}
+			mgr.Changed(k)
+		},
 	})
 	if err != nil {
 		pc.Close()
@@ -104,8 +110,9 @@ func Run(ctx context.Context, o Options) error {
 			relayPeers = append(relayPeers, i)
 		}
 	}
-	dp.setRelays(relayPeers, in.Relay)
+	dp.setRelays(relayPeers, in.Relay, in.Punch)
 	mgr = peer.New(tr, net.DefaultResolver, o.Timing, log, pcs)
+	dp.introduced = mgr.Introduce
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -132,7 +139,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	log.Info("qnet up", "interface", o.Interface, "device", dev.Name(), "address", in.Address, "listen_port", in.ListenPort,
-		"relay", in.Relay, "peers", len(cfg.Peers), "key", keys.EncodePublic(priv.Public().(ed25519.PublicKey)))
+		"relay", in.Relay, "punch", in.Punch, "peers", len(cfg.Peers), "key", keys.EncodePublic(priv.Public().(ed25519.PublicKey)))
 	for _, c := range pcs {
 		log.Debug("peer", "name", c.Name, "role", c.Role)
 	}
@@ -175,14 +182,16 @@ func (s *status) Down() { s.stop() }
 
 func (s *status) Show() control.Show {
 	out := control.Show{
-		Interface:  s.name,
-		Device:     s.device,
-		PublicKey:  s.pub,
-		Address:    s.cfg.Interface.Address.String(),
-		ListenPort: s.cfg.Interface.ListenPort,
-		Relay:      s.cfg.Interface.Relay,
-		Forwarded:  s.dp.global.Forwarded.Load(),
-		Drops:      drops(&s.dp.global),
+		Interface:     s.name,
+		Device:        s.device,
+		PublicKey:     s.pub,
+		Address:       s.cfg.Interface.Address.String(),
+		ListenPort:    s.cfg.Interface.ListenPort,
+		Relay:         s.cfg.Interface.Relay,
+		Punch:         s.dp.punch,
+		Forwarded:     s.dp.global.Forwarded.Load(),
+		Introductions: s.dp.global.Introductions.Load(),
+		Drops:         drops(&s.dp.global),
 	}
 	for i, p := range s.cfg.Peers {
 		pp := s.dp.peers[i]
@@ -207,6 +216,9 @@ func (s *status) Show() control.Show {
 			Via:            via,
 			State:          state,
 			Since:          st.Since,
+			Punched:        endpoint != "" && via == "" && s.tr.Punched(pp.key),
+			PunchAttempts:  st.PunchAttempts,
+			PunchSuccesses: st.PunchSuccesses,
 			RTT:            s.tr.RTT(pp.key),
 			RxBytes:        pp.c.RxBytes.Load(),
 			RxPackets:      pp.c.RxPackets.Load(),

@@ -50,6 +50,9 @@ type Interface struct {
 	MTU        int
 	// Relay: this member forwards packets between its peers.
 	Relay bool
+	// Punch: a relay member tells two peers it forwards between each other's
+	// outer address, so they can try a direct connection.
+	Punch bool
 }
 
 // Network returns the network prefix, e.g. 10.77.0.0/24.
@@ -315,7 +318,7 @@ func required(s *section, key string) (entry, error) {
 
 func parseInterface(s *section) (Interface, error) {
 	in := Interface{MTU: DefaultMTU}
-	if err := unknownKeys(s, "PrivateKeyFile", "Address", "ListenPort", "MTU", "Relay"); err != nil {
+	if err := unknownKeys(s, "PrivateKeyFile", "Address", "ListenPort", "MTU", "Relay", "Punch"); err != nil {
 		return in, err
 	}
 
@@ -355,6 +358,12 @@ func parseInterface(s *section) (Interface, error) {
 	}
 	if in.Relay && in.ListenPort == 0 {
 		return in, &Error{Line: s.keys["Relay"].line, Msg: "Relay = true needs a ListenPort: members without an open port could not reach this relay"}
+	}
+	if in.Punch, err = parseBool(s, "Punch"); err != nil {
+		return in, err
+	}
+	if in.Punch && !in.Relay {
+		return in, &Error{Line: s.keys["Punch"].line, Msg: "Punch = true needs Relay = true: only a relay member introduces its peers to each other"}
 	}
 
 	return in, nil

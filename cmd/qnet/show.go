@@ -70,7 +70,11 @@ func printShow(w io.Writer, s *control.Show, now time.Time) {
 		fmt.Fprintf(w, "  listening port: none (dials out only)\n")
 	}
 	if s.Relay {
-		fmt.Fprintf(w, "  relay: on, %d packets forwarded\n", s.Forwarded)
+		fmt.Fprintf(w, "  relay: on, %d packets forwarded", s.Forwarded)
+		if s.Punch {
+			fmt.Fprintf(w, ", %d introductions", s.Introductions)
+		}
+		fmt.Fprintln(w)
 	}
 	if len(s.Drops) > 0 {
 		fmt.Fprintf(w, "  drops: %s\n", formatDrops(s.Drops))
@@ -85,12 +89,17 @@ func printShow(w io.Writer, s *control.Show, now time.Time) {
 		switch {
 		case p.Via != "":
 			fmt.Fprintf(w, "  endpoint: via %s\n", p.Via)
+		case p.Punched:
+			fmt.Fprintf(w, "  endpoint: %s, direct (punched)\n", p.Endpoint)
 		case p.Endpoint != "":
 			fmt.Fprintf(w, "  endpoint: %s\n", p.Endpoint)
 		}
 		fmt.Fprintf(w, "  state: %s since %s (%s ago)\n", p.State, p.Since.Local().Format(time.DateTime), now.Sub(p.Since).Round(time.Second))
 		if p.RTT > 0 {
 			fmt.Fprintf(w, "  rtt: %s\n", p.RTT.Round(10*time.Microsecond))
+		}
+		if p.PunchAttempts > 0 {
+			fmt.Fprintf(w, "  hole punching: %d attempts, %d succeeded\n", p.PunchAttempts, p.PunchSuccesses)
 		}
 		fmt.Fprintf(w, "  transfer: %s received (%d packets), %s sent (%d packets)\n",
 			formatBytes(p.RxBytes), p.RxPackets, formatBytes(p.TxBytes), p.TxPackets)

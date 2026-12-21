@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"math/rand/v2"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,12 +30,13 @@ const (
 	DropBadPacket                  // inbound: malformed IPv4 header
 	DropSpoofed                    // inbound: source outside the peer's AllowedIPs
 	DropNotForUs                   // inbound: destination is not this member and not forwarded
+	DropBadIntro                   // inbound: an introduction not from a relay peer, or about no configured peer
 	numReasons
 )
 
 var reasonNames = [numReasons]string{
 	"no-route", "not-ipv4", "not-connected", "queue-full", "congestion", "too-large", "send-error",
-	"malformed", "fragment", "bad-packet", "spoofed-source", "not-for-us",
+	"malformed", "fragment", "bad-packet", "spoofed-source", "not-for-us", "bad-intro",
 }
 
 func (r Reason) String() string { return reasonNames[r] }
@@ -52,11 +54,16 @@ type Counters struct {
 	RelayRxBytes, RelayRxPackets atomic.Uint64
 	RelayTxBytes, RelayTxPackets atomic.Uint64
 	Forwarded                    atomic.Uint64 // interface only: packets a relay member passed between peers
+	Introductions                atomic.Uint64 // interface only: pairs a relay member introduced to each other
 	Drops                        [numReasons]atomic.Uint64
 }
 
 // queueLen is the per-peer send queue (bounded memory).
 const queueLen = 1024
+
+// ctrlLen bounds the control datagrams waiting for one peer; more are
+// dropped (an introduction is repeated later anyway).
+const ctrlLen = 16
 
 // device is the TUN interface.
 type device interface {
@@ -69,6 +76,8 @@ type sender interface {
 	Send(peer transport.Key, payload []byte) error
 	MaxDatagramSize(peer transport.Key) int
 	Connected(peer transport.Key) bool
+	RemoteAddrPort(peer transport.Key) netip.AddrPort
+	RTT(peer transport.Key) time.Duration
 }
 
 type dataPlane struct {
@@ -84,15 +93,22 @@ type dataPlane struct {
 
 	// Set before the loops start, read-only afterwards.
 	forwarding bool         // this member is a relay member
+	punch      bool         // and introduces the peers it forwards between
 	relays     []*peerPlane // relay peers, in config order
+	// introduced is called for a valid introduction from a relay peer:
+	// peer reached that relay from addr. It must not block.
+	introduced func(peer transport.Key, addr netip.AddrPort)
+
+	intro introducer
 }
 
 type peerPlane struct {
 	idx    int
 	key    transport.Key
-	relay  bool      // a relay peer: reaches peers that have no connection
-	queue  chan item // pooled buffers, each holding one packet
-	aqm    codel     // used by the peer's sender goroutine only
+	relay  bool        // a relay peer: reaches peers that have no connection
+	queue  chan item   // pooled buffers, each holding one packet
+	ctrl   chan []byte // control datagrams (introductions), sent apart from the queue
+	aqm    codel       // used by the peer's sender goroutine only
 	c      Counters
 	fragID atomic.Uint32
 
@@ -104,7 +120,7 @@ func newDataPlane(dev device, tr sender, table *route.Table, self uint32, mtu in
 	d := &dataPlane{dev: dev, tr: tr, table: table, self: self, mtu: mtu, byKey: make(map[transport.Key]*peerPlane, len(keys))}
 	d.bufs.New = func() any { b := make([]byte, mtu); return &b }
 	for i, k := range keys {
-		p := &peerPlane{idx: i, key: k, queue: make(chan item, queueLen)}
+		p := &peerPlane{idx: i, key: k, queue: make(chan item, queueLen), ctrl: make(chan []byte, ctrlLen)}
 		p.fragID.Store(rand.Uint32())
 		d.peers = append(d.peers, p)
 		d.byKey[k] = p
@@ -112,10 +128,12 @@ func newDataPlane(dev device, tr sender, table *route.Table, self uint32, mtu in
 	return d
 }
 
-// setRelays marks the relay peers (by index) and whether this member
-// forwards; call it before the loops start.
-func (d *dataPlane) setRelays(relayPeers []int, forwarding bool) {
+// setRelays marks the relay peers (by index), whether this member forwards
+// and whether it introduces the peers it forwards between; call it before
+// the loops start.
+func (d *dataPlane) setRelays(relayPeers []int, forwarding, punch bool) {
 	d.forwarding = forwarding
+	d.punch = forwarding && punch
 	for _, i := range relayPeers {
 		d.peers[i].relay = true
 		d.relays = append(d.relays, d.peers[i])
@@ -284,6 +302,11 @@ func (d *dataPlane) sendLoop(ctx context.Context, p *peerPlane) {
 		var it item
 		select {
 		case it = <-p.queue:
+		case c := <-p.ctrl:
+			if d.tr.Send(p.key, c) != nil {
+				p.c.Drops[DropSendError].Add(1)
+			}
+			continue
 		case <-ctx.Done():
 			return
 		}
@@ -367,6 +390,26 @@ func (d *dataPlane) receive(k transport.Key, payload []byte) {
 			d.deliver(p, pkt)
 		}
 	case wire.TypePad:
+	case wire.TypeIntro:
+		d.introduction(p, body)
+	}
+}
+
+// introduction checks an introduction p sent: only a relay peer introduces,
+// and only another configured peer (never this member, never p itself).
+func (d *dataPlane) introduction(p *peerPlane, body []byte) {
+	in, err := wire.ParseIntro(body)
+	if err != nil {
+		p.c.Drops[DropMalformed].Add(1)
+		return
+	}
+	q := d.byKey[transport.Key(in.Key)]
+	if !p.relay || q == nil || q == p {
+		p.c.Drops[DropBadIntro].Add(1)
+		return
+	}
+	if d.introduced != nil {
+		d.introduced(q.key, in.Addr)
 	}
 }
 
@@ -429,5 +472,49 @@ func (d *dataPlane) forward(p, q *peerPlane, pkt []byte) {
 	*b = append((*b)[:0], pkt...)
 	if d.enqueue(q, nil, q, b) {
 		d.global.Forwarded.Add(1)
+	}
+	if d.punch {
+		d.introduce(p, q)
+	}
+}
+
+// introduce tells p and q each other's outer address, as this member
+// observes it, when the pair is due for an introduction. The introduction to
+// the nearer member is held back so that both dial at about the same time.
+func (d *dataPlane) introduce(p, q *peerPlane) {
+	pa, qa := d.tr.RemoteAddrPort(p.key), d.tr.RemoteAddrPort(q.key)
+	if !d.intro.due(p.idx, q.idx, pa, qa, monotime()) {
+		return
+	}
+	d.global.Introductions.Add(1)
+	pd, qd := introDelays(d.tr.RTT(p.key), d.tr.RTT(q.key))
+	d.sendCtrlAfter(p, wire.AppendIntro(nil, wire.Intro{Key: q.key, Addr: qa}), pd)
+	d.sendCtrlAfter(q, wire.AppendIntro(nil, wire.Intro{Key: p.key, Addr: pa}), qd)
+}
+
+// sendCtrlAfter hands a control datagram to p's sender goroutine after
+// delay.
+func (d *dataPlane) sendCtrlAfter(p *peerPlane, b []byte, delay time.Duration) {
+	if delay <= 0 {
+		d.sendCtrl(p, b)
+		return
+	}
+	time.AfterFunc(delay, func() { d.sendCtrl(p, b) })
+}
+
+// sendCtrl hands a control datagram to p's sender goroutine; the receive
+// path that calls it must not send itself.
+func (d *dataPlane) sendCtrl(p *peerPlane, b []byte) {
+	select {
+	case p.ctrl <- b:
+	default:
+		p.c.Drops[DropQueueFull].Add(1)
+	}
+}
+
+// peerDown forgets the introductions of a peer whose connection is gone.
+func (d *dataPlane) peerDown(k transport.Key) {
+	if p := d.byKey[k]; p != nil && d.punch {
+		d.intro.drop(p.idx)
 	}
 }

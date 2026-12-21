@@ -5,8 +5,11 @@ package e2e
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
 
 	"github.com/quicknet-lab/quick-network/internal/keys"
 	"github.com/quicknet-lab/quick-network/internal/transport"
@@ -32,13 +37,20 @@ type intruderTask struct {
 	Dst      string   // the target's internal address
 	Srcs     []string // sources of the packets it sends
 	Duration time.Duration
+	// Probe: one handshake with any key, to see whether the target answers
+	// and shows its certificate.
+	Probe bool
 }
 
 type intruderResult struct {
 	Attempts int // dials started
 	Dials    int // dials that completed the handshake on the intruder's side
 	Sent     int // datagrams sent
-	Err      string
+	// Probe results: the target showed its certificate; it refused the
+	// connection (CONNECTION_REFUSED).
+	SawCert bool
+	Refused bool
+	Err     string
 }
 
 // TestUnknownKey: a host whose key is not in A's config dials A again and
@@ -158,6 +170,13 @@ func intruder(env string) {
 func intrudeOnce(task intruderTask) intruderResult {
 	var r intruderResult
 	fail := func(err error) intruderResult { r.Err = err.Error(); return r }
+	if task.Probe {
+		addr, err := netip.ParseAddrPort(task.Endpoint)
+		if err != nil {
+			return fail(err)
+		}
+		return probe(addr)
+	}
 	target, err := keys.ParsePublic(task.Key)
 	if err != nil {
 		return fail(err)
@@ -217,6 +236,29 @@ func intrudeOnce(task intruderTask) intruderResult {
 			r.Sent++
 		}
 	}
+	return r
+}
+
+// probe makes one QUIC handshake to addr that accepts any certificate and
+// stops right after seeing it.
+func probe(addr netip.AddrPort) intruderResult {
+	var r intruderResult
+	conf := &tls.Config{
+		InsecureSkipVerify: true,
+		NextProtos:         []string{"h3"},
+		VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+			r.SawCert = true
+			return errors.New("probe: certificate seen")
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	qc, err := quic.DialAddr(ctx, addr.String(), conf, &quic.Config{})
+	if err == nil {
+		qc.CloseWithError(0, "")
+	}
+	var te *quic.TransportError
+	r.Refused = errors.As(err, &te) && te.ErrorCode == quic.ConnectionRefused
 	return r
 }
 

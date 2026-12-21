@@ -1,11 +1,13 @@
 // Package wire is the qnet datagram payload format: a one-byte
 // header (version and type), then a BATCH of IP packets, one FRAGMENT of an
-// IP packet too large for a datagram, or PAD.
+// IP packet too large for a datagram, PAD, or an INTRO that tells a member
+// another member's outer address.
 package wire
 
 import (
 	"encoding/binary"
 	"errors"
+	"net/netip"
 )
 
 // Version is the format version carried in the high 4 bits of the header.
@@ -19,6 +21,7 @@ const (
 	TypeBatch    Type = 0x1
 	TypeFragment Type = 0x2
 	TypePad      Type = 0x3
+	TypeIntro    Type = 0x4
 )
 
 // Sizes.
@@ -28,6 +31,8 @@ const (
 	FragmentHeaderLen = HeaderLen + 4 + 1 + 1 // header, id uint32 BE, index, count
 	MaxFragments      = 4
 	MaxPacket         = 0xffff
+	KeyLen            = 32                          // ed25519 public key
+	IntroLen          = HeaderLen + KeyLen + 16 + 2 // header, key, IPv6 address, port
 )
 
 // Errors returned for malformed datagrams; each is one drop reason.
@@ -40,6 +45,7 @@ var (
 	ErrTooLarge  = errors.New("wire: packet does not fit the fragment limit")
 	ErrDuplicate = errors.New("wire: duplicate fragment")
 	ErrMismatch  = errors.New("wire: fragment does not match its set")
+	ErrIntro     = errors.New("wire: malformed introduction")
 )
 
 func header(t Type) byte { return Version<<4 | byte(t) }
@@ -54,7 +60,7 @@ func Parse(payload []byte) (Type, []byte, error) {
 	}
 	t := Type(payload[0] & 0x0f)
 	switch t {
-	case TypeBatch, TypeFragment, TypePad:
+	case TypeBatch, TypeFragment, TypePad, TypeIntro:
 		return t, payload[HeaderLen:], nil
 	}
 	return 0, nil, ErrType
@@ -188,4 +194,39 @@ func parseFragment(body []byte) (fragment, error) {
 		return fragment{}, ErrFragment
 	}
 	return f, nil
+}
+
+// Intro tells a member the outer address at which another member, named by
+// its key, reached the sender.
+type Intro struct {
+	Key  [KeyLen]byte
+	Addr netip.AddrPort
+}
+
+// AppendIntro appends the INTRO datagram for in to b. An IPv4 address is
+// carried as an IPv4-mapped IPv6 address.
+func AppendIntro(b []byte, in Intro) []byte {
+	b = append(b, header(TypeIntro))
+	b = append(b, in.Key[:]...)
+	a := in.Addr.Addr().As16()
+	b = append(b, a[:]...)
+	return binary.BigEndian.AppendUint16(b, in.Addr.Port())
+}
+
+// ParseIntro checks an INTRO body: exact length, a port, and a unicast
+// address a member can dial (not unspecified, loopback, multicast,
+// link-local or broadcast). An IPv4-mapped address comes back as IPv4.
+func ParseIntro(body []byte) (Intro, error) {
+	var in Intro
+	if len(body) != IntroLen-HeaderLen {
+		return in, ErrIntro
+	}
+	copy(in.Key[:], body[:KeyLen])
+	addr := netip.AddrFrom16([16]byte(body[KeyLen : KeyLen+16])).Unmap()
+	port := binary.BigEndian.Uint16(body[KeyLen+16:])
+	if port == 0 || !addr.IsGlobalUnicast() {
+		return in, ErrIntro
+	}
+	in.Addr = netip.AddrPortFrom(addr, port)
+	return in, nil
 }
