@@ -469,7 +469,10 @@ func TestPunchWonByThePeersDial(t *testing.T) {
 	f.m.Changed(key)
 	eventually(t, "success counted", func() bool { return status(m).PunchSuccesses == 1 })
 	eventually(t, "punch over", func() bool { return !m.peers[key].punching.Load() })
-	if s := status(m); s.PunchAttempts != 1 || s.State != StateUp {
+	// The peer's own goroutine marks it up; the punch goroutine may have
+	// counted the success first.
+	eventually(t, "peer up", func() bool { return status(m).State == StateUp })
+	if s := status(m); s.PunchAttempts != 1 {
 		t.Fatalf("status %+v", s)
 	}
 }
