@@ -8,7 +8,7 @@ import (
 )
 
 // Version is the qnet release version (semver).
-const Version = "1.1.0"
+const Version = "1.2.0"
 
 // Commit is the git commit the binary was built from, set at build time:
 //

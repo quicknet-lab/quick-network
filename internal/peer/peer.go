@@ -126,6 +126,7 @@ type Status struct {
 	// Punch dials made on introductions, and how many of them ended with a
 	// direct connection (in either direction).
 	PunchAttempts, PunchSuccesses uint64
+	Connects                      uint64 // times the peer came up
 }
 
 // Config is one peer to manage.
@@ -423,7 +424,7 @@ func (m *Manager) dial(ctx context.Context, p *peer) error {
 
 // connected waits while the peer has a connection.
 func (m *Manager) connected(ctx context.Context, p *peer) {
-	p.set(func(s *Status) { s.State = StateUp })
+	p.set(func(s *Status) { s.State, s.Connects = StateUp, s.Connects+1 })
 	m.log.Info("peer up", "peer", p.label(), "endpoint", m.tr.RemoteAddr(p.Key), "punched", m.tr.Punched(p.Key))
 	defer func() {
 		p.set(func(s *Status) { s.State = StateDown })

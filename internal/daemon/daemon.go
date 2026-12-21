@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -12,14 +13,17 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/quicknet-lab/quick-network/internal/config"
 	"github.com/quicknet-lab/quick-network/internal/control"
 	"github.com/quicknet-lab/quick-network/internal/keys"
+	"github.com/quicknet-lab/quick-network/internal/metrics"
 	"github.com/quicknet-lab/quick-network/internal/peer"
 	"github.com/quicknet-lab/quick-network/internal/route"
 	"github.com/quicknet-lab/quick-network/internal/transport"
 	"github.com/quicknet-lab/quick-network/internal/tun"
+	"github.com/quicknet-lab/quick-network/internal/version"
 )
 
 // ConfigError marks errors in the config or key files (exit code 2).
@@ -39,6 +43,7 @@ type Options struct {
 
 // Run brings the interface up and serves it until ctx is done.
 func Run(ctx context.Context, o Options) error {
+	started := time.Now()
 	log := o.Log
 	cfg, priv, err := config.Load(o.ConfigPath)
 	if err != nil {
@@ -118,13 +123,25 @@ func Run(ctx context.Context, o Options) error {
 	defer cancel(nil)
 	var wg sync.WaitGroup
 
+	st := &status{
+		name: o.Interface, device: dev.Name(), pub: keys.EncodePublic(priv.Public().(ed25519.PublicKey)),
+		started: started, cfg: cfg, dp: dp, mgr: mgr, tr: tr, stop: func() { cancel(nil) },
+	}
+	if in.MetricsPort != 0 {
+		// The TUN device already carries the address to bind.
+		ms, err := metrics.Listen(st.metricsAddr(), in.Network(), st.writeMetrics, log)
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		defer ms.Close()
+		go ms.Serve()
+		log.Info("metrics endpoint", "addr", ms.Addr())
+	}
+
 	if o.Socket == "" {
 		o.Socket = control.SocketPath(o.Interface)
 	}
-	ctl, err := control.Listen(o.Socket, &status{
-		name: o.Interface, device: dev.Name(), pub: keys.EncodePublic(priv.Public().(ed25519.PublicKey)),
-		cfg: cfg, dp: dp, mgr: mgr, tr: tr, stop: func() { cancel(nil) },
-	}, log)
+	ctl, err := control.Listen(o.Socket, st, log)
 	if err != nil {
 		return err
 	}
@@ -168,17 +185,32 @@ func Run(ctx context.Context, o Options) error {
 
 // status answers the control socket.
 type status struct {
-	name   string
-	device string // the kernel interface: utunN on macOS, else name
-	pub    string
-	cfg    *config.Config
-	dp     *dataPlane
-	mgr    *peer.Manager
-	tr     *transport.Transport
-	stop   func()
+	name    string
+	device  string // the kernel interface: utunN on macOS, else name
+	pub     string
+	started time.Time
+	cfg     *config.Config
+	dp      *dataPlane
+	mgr     *peer.Manager
+	tr      *transport.Transport
+	stop    func()
 }
 
 func (s *status) Down() { s.stop() }
+
+// metricsAddr is where the metrics endpoint listens, or the zero value.
+func (s *status) metricsAddr() netip.AddrPort {
+	in := s.cfg.Interface
+	if in.MetricsPort == 0 {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(in.Address.Addr(), in.MetricsPort)
+}
+
+func (s *status) writeMetrics(b *bytes.Buffer) error {
+	show := s.Show()
+	return metrics.Write(b, &show, reasonNames[:])
+}
 
 func (s *status) Show() control.Show {
 	out := control.Show{
@@ -187,15 +219,21 @@ func (s *status) Show() control.Show {
 		PublicKey:     s.pub,
 		Address:       s.cfg.Interface.Address.String(),
 		ListenPort:    s.cfg.Interface.ListenPort,
+		Version:       version.Version,
+		Started:       s.started,
 		Relay:         s.cfg.Interface.Relay,
 		Punch:         s.dp.punch,
 		Forwarded:     s.dp.global.Forwarded.Load(),
 		Introductions: s.dp.global.Introductions.Load(),
 		Drops:         drops(&s.dp.global),
 	}
+	if a := s.metricsAddr(); a.IsValid() {
+		out.Metrics = a.String()
+	}
 	for i, p := range s.cfg.Peers {
 		pp := s.dp.peers[i]
 		st, _ := s.mgr.Status(pp.key)
+		qs := s.tr.Stats(pp.key)
 		// The live connection's address, else where this member would dial.
 		endpoint := s.tr.RemoteAddr(pp.key)
 		state := st.State.String()
@@ -219,7 +257,7 @@ func (s *status) Show() control.Show {
 			Punched:        endpoint != "" && via == "" && s.tr.Punched(pp.key),
 			PunchAttempts:  st.PunchAttempts,
 			PunchSuccesses: st.PunchSuccesses,
-			RTT:            s.tr.RTT(pp.key),
+			RTT:            qs.RTT,
 			RxBytes:        pp.c.RxBytes.Load(),
 			RxPackets:      pp.c.RxPackets.Load(),
 			TxBytes:        pp.c.TxBytes.Load(),
@@ -231,6 +269,13 @@ func (s *status) Show() control.Show {
 			RelayTxBytes:   pp.c.RelayTxBytes.Load(),
 			RelayTxPackets: pp.c.RelayTxPackets.Load(),
 			Drops:          drops(&pp.c),
+
+			RTTMin:          qs.MinRTT,
+			RTTDeviation:    qs.RTTDeviation,
+			QUICPacketsSent: qs.PacketsSent,
+			QUICPacketsLost: qs.PacketsLost,
+			Connects:        st.Connects,
+			Queue:           len(pp.queue),
 		})
 	}
 	return out

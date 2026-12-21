@@ -53,6 +53,9 @@ type Interface struct {
 	// Punch: a relay member tells two peers it forwards between each other's
 	// outer address, so they can try a direct connection.
 	Punch bool
+	// MetricsPort is the TCP port of the Prometheus metrics endpoint on
+	// Address; 0 means no endpoint.
+	MetricsPort uint16
 }
 
 // Network returns the network prefix, e.g. 10.77.0.0/24.
@@ -318,7 +321,7 @@ func required(s *section, key string) (entry, error) {
 
 func parseInterface(s *section) (Interface, error) {
 	in := Interface{MTU: DefaultMTU}
-	if err := unknownKeys(s, "PrivateKeyFile", "Address", "ListenPort", "MTU", "Relay", "Punch"); err != nil {
+	if err := unknownKeys(s, "PrivateKeyFile", "Address", "ListenPort", "MTU", "Relay", "Punch", "MetricsPort"); err != nil {
 		return in, err
 	}
 
@@ -343,6 +346,14 @@ func parseInterface(s *section) (Interface, error) {
 			if in.ListenPort, err = parsePort(e.value); err != nil {
 				return in, &Error{Line: e.line, Msg: "ListenPort: " + err.Error()}
 			}
+		}
+	}
+
+	// No default port: the key is set by hand anyway, and every well-known
+	// one belongs to another exporter.
+	if e, ok := s.keys["MetricsPort"]; ok {
+		if in.MetricsPort, err = parsePort(e.value); err != nil {
+			return in, &Error{Line: e.line, Msg: "MetricsPort: " + err.Error()}
 		}
 	}
 

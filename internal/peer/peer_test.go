@@ -326,12 +326,18 @@ func TestEndpointOrderAndResolve(t *testing.T) {
 		t.Fatalf("dials %v", f.dials)
 	}
 	f.mu.Unlock()
+	if c := status(m).Connects; c != 1 {
+		t.Fatalf("Connects = %d after the first connection", c)
+	}
 
 	// After a drop the address that worked is tried first, and the hostname
 	// is resolved again.
 	calls := res.calls
 	f.drop(key)
 	eventually(t, "up again", func() bool { return f.dialCount() == 3 && state(m) == StateUp })
+	if c := status(m).Connects; c != 2 {
+		t.Fatalf("Connects = %d after the reconnect", c)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.dials[2].addr != v6 {

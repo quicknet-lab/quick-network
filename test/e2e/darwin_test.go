@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,8 +41,9 @@ func TestMain(m *testing.M) {
 
 // TestDarwinMember runs one member with one unreachable peer: the utun
 // comes up under the logical name, the own address answers (the data plane
-// hands packets for it back to the kernel), traffic to the peer reaches the
-// data plane, and `qnet down` removes everything.
+// hands packets for it back to the kernel), the metrics endpoint answers on
+// it, traffic to the peer reaches the data plane, and `qnet down` removes
+// everything.
 func TestDarwinMember(t *testing.T) {
 	const ifname, own, peer = "qe0", "10.199.1.1", "10.199.1.2"
 	bin := os.Getenv("QNET_BIN")
@@ -58,7 +60,7 @@ func TestDarwinMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf := filepath.Join(dir, ifname+".conf")
-	cfg := fmt.Sprintf("[Interface]\nPrivateKeyFile = %s.key\nAddress = %s/24\n\n[Peer]\nName = far\nPublicKey = %s\nEndpoint = 192.0.2.1:443\nAllowedIPs = %s/32\n",
+	cfg := fmt.Sprintf("[Interface]\nPrivateKeyFile = %s.key\nAddress = %s/24\nMetricsPort = 9191\n\n[Peer]\nName = far\nPublicKey = %s\nEndpoint = 192.0.2.1:443\nAllowedIPs = %s/32\n",
 		ifname, own, keys.EncodePublic(other.Public().(ed25519.PublicKey)), peer)
 	if err := os.WriteFile(conf, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -123,6 +125,16 @@ func TestDarwinMember(t *testing.T) {
 		t.Fatalf("echo %q %v", buf, err)
 	}
 	c.Close()
+
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + own + ":9191/metrics")
+	if err != nil {
+		t.Fatalf("metrics on the own address: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !bytes.Contains(body, []byte(`qnet_peer_state{peer="far",`)) {
+		t.Fatalf("metrics: %s\n%.300s", resp.Status, body)
+	}
 
 	// The peer is never up: a packet to it is routed into the utun and
 	// counted by the data plane.

@@ -69,6 +69,9 @@ func printShow(w io.Writer, s *control.Show, now time.Time) {
 	} else {
 		fmt.Fprintf(w, "  listening port: none (dials out only)\n")
 	}
+	if s.Metrics != "" {
+		fmt.Fprintf(w, "  metrics: %s\n", s.Metrics)
+	}
 	if s.Relay {
 		fmt.Fprintf(w, "  relay: on, %d packets forwarded", s.Forwarded)
 		if s.Punch {

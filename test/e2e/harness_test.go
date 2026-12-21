@@ -1,7 +1,7 @@
 //go:build e2e && linux
 
 // Package e2e runs qnet daemons in Linux network namespaces. It
-// needs root, iproute2, ping, tc (netem) and iperf3:
+// needs root, iproute2, ping, tc (netem), iperf3 and curl:
 //
 //	go build -o /tmp/qnet ./cmd/qnet
 //	go test -c -tags e2e -o /tmp/e2e.test ./test/e2e
@@ -63,6 +63,7 @@ type node struct {
 	punch  bool // Punch = true in [Interface]: introduces the peers it forwards between
 	// relayPeer: the others mark it Relay = true in their [Peer] section.
 	relayPeer bool
+	metrics   bool // MetricsPort = metricsPort in [Interface]
 	pub       string
 	dir       string
 
@@ -168,6 +169,9 @@ func (n *node) configure(peers ...*node) {
 	}
 	if n.punch {
 		fmt.Fprintf(&b, "Punch = true\n")
+	}
+	if n.metrics {
+		fmt.Fprintf(&b, "MetricsPort = %d\n", metricsPort)
 	}
 	for _, p := range peers {
 		fmt.Fprintf(&b, "\n[Peer]\nName = %s\nPublicKey = %s\nAllowedIPs = %s/32\n", p.name, p.pub, p.inner)

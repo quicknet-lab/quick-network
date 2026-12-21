@@ -83,12 +83,41 @@ type peerSlot struct {
 	conns   []*conn                   // in the order they were established
 	send    atomic.Pointer[quic.Conn] // the newest outbound, else the newest inbound
 	punched atomic.Bool               // send came from a punch
+	// QUIC packets sent and lost on the peer's closed connections; guarded
+	// by mu.
+	closedSent, closedLost uint64
 }
 
 type conn struct {
 	qc       *quic.Conn
 	outbound bool
 	punched  bool // dialed to, or accepted from, an address named in an introduction
+	// The highest PacketsLost read so far: quic-go lowers it when a packet
+	// declared lost arrives after all. Guarded by the slot's mu.
+	maxLost uint64
+}
+
+// packets returns the connection's QUIC packets sent and lost so far, both
+// never lower than before. Call with the slot's mu held.
+func (c *conn) packets() (sent, lost uint64) {
+	st := c.qc.ConnectionStats()
+	c.maxLost = max(c.maxLost, st.PacketsLost)
+	return st.PacketsSent, c.maxLost
+}
+
+// remove drops c from the peer's connections and keeps its packet counts.
+// Call with mu held.
+func (s *peerSlot) remove(c *conn) bool {
+	for i, o := range s.conns {
+		if o == c {
+			sent, lost := c.packets()
+			s.closedSent += sent
+			s.closedLost += lost
+			s.conns = append(s.conns[:i], s.conns[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // New builds a transport on pc for the member with key priv that admits only
@@ -266,10 +295,10 @@ func (t *Transport) add(key Key, qc *quic.Conn, outbound, punched bool) {
 	c := &conn{qc: qc, outbound: outbound, punched: punched}
 	var old *conn
 	slot.mu.Lock()
-	for i, o := range slot.conns {
+	for _, o := range slot.conns {
 		if o.outbound == outbound {
 			old = o
-			slot.conns = append(slot.conns[:i], slot.conns[i+1:]...)
+			slot.remove(o)
 			break
 		}
 	}
@@ -293,12 +322,7 @@ func (t *Transport) add(key Key, qc *quic.Conn, outbound, punched bool) {
 		}
 		qc.CloseWithError(0, "")
 		slot.mu.Lock()
-		for i, o := range slot.conns {
-			if o == c {
-				slot.conns = append(slot.conns[:i], slot.conns[i+1:]...)
-				break
-			}
-		}
+		slot.remove(c)
 		slot.pick()
 		slot.mu.Unlock()
 		t.changed(key)
@@ -419,6 +443,37 @@ func (t *Transport) RTT(peer Key) time.Duration {
 		return 0
 	}
 	return qc.ConnectionStats().SmoothedRTT
+}
+
+// Stats describes a peer's QUIC connections.
+type Stats struct {
+	// Of the connection in use; zero when the peer is not connected.
+	RTT, MinRTT, RTTDeviation time.Duration
+	// QUIC packets sent and declared lost, over all of the peer's
+	// connections since the start; neither ever goes down.
+	PacketsSent, PacketsLost uint64
+}
+
+// Stats returns the peer's QUIC statistics.
+func (t *Transport) Stats(peer Key) Stats {
+	var st Stats
+	slot, ok := t.peers[peer]
+	if !ok {
+		return st
+	}
+	if qc := slot.send.Load(); qc != nil {
+		cs := qc.ConnectionStats()
+		st.RTT, st.MinRTT, st.RTTDeviation = cs.SmoothedRTT, cs.MinRTT, cs.MeanDeviation
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	st.PacketsSent, st.PacketsLost = slot.closedSent, slot.closedLost
+	for _, c := range slot.conns {
+		sent, lost := c.packets()
+		st.PacketsSent += sent
+		st.PacketsLost += lost
+	}
+	return st
 }
 
 // Send sends payload to the peer as one datagram. A payload larger than

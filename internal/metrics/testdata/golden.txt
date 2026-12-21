@@ -1,0 +1,140 @@
+# HELP qnet_info Information about this member; the value is always 1.
+# TYPE qnet_info gauge
+qnet_info{interface="qnet0",key="OWN=",address="10.77.0.1/24",version="1.2.0",relay="true",punch="true"} 1
+# HELP qnet_start_time_seconds When the daemon started, in seconds since the Unix epoch.
+# TYPE qnet_start_time_seconds gauge
+qnet_start_time_seconds 1.7977608005e+09
+# HELP qnet_forwarded_packets_total Packets this relay member passed between its peers.
+# TYPE qnet_forwarded_packets_total counter
+qnet_forwarded_packets_total 7
+# HELP qnet_introductions_sent_total Pairs of peers this relay member introduced to each other.
+# TYPE qnet_introductions_sent_total counter
+qnet_introductions_sent_total 2
+# HELP qnet_drops_total Packets and datagrams dropped that belong to no peer, by reason.
+# TYPE qnet_drops_total counter
+qnet_drops_total{reason="no-route"} 3
+qnet_drops_total{reason="spoofed-source"} 0
+# HELP qnet_peer_info A peer's outer endpoint, the relay peer it is reached through, and whether its direct connection was punched; the value is always 1.
+# TYPE qnet_peer_info gauge
+qnet_peer_info{peer="alpha",peer_key="A=",endpoint="198.51.100.7:443",via="",punched="false"} 1
+qnet_peer_info{peer="B=",peer_key="B=",endpoint="203.0.113.9:443",via="alpha",punched="false"} 1
+qnet_peer_info{peer="gamma",peer_key="C=",endpoint="192.0.2.5:51000",via="",punched="true"} 1
+# HELP qnet_peer_state 1 for the peer's current state, 0 for the others.
+# TYPE qnet_peer_state gauge
+qnet_peer_state{peer="alpha",peer_key="A=",state="up"} 1
+qnet_peer_state{peer="alpha",peer_key="A=",state="relayed"} 0
+qnet_peer_state{peer="alpha",peer_key="A=",state="connecting"} 0
+qnet_peer_state{peer="alpha",peer_key="A=",state="down"} 0
+qnet_peer_state{peer="B=",peer_key="B=",state="up"} 0
+qnet_peer_state{peer="B=",peer_key="B=",state="relayed"} 1
+qnet_peer_state{peer="B=",peer_key="B=",state="connecting"} 0
+qnet_peer_state{peer="B=",peer_key="B=",state="down"} 0
+qnet_peer_state{peer="gamma",peer_key="C=",state="up"} 1
+qnet_peer_state{peer="gamma",peer_key="C=",state="relayed"} 0
+qnet_peer_state{peer="gamma",peer_key="C=",state="connecting"} 0
+qnet_peer_state{peer="gamma",peer_key="C=",state="down"} 0
+# HELP qnet_peer_state_since_seconds When the peer's state last changed, in seconds since the Unix epoch.
+# TYPE qnet_peer_state_since_seconds gauge
+qnet_peer_state_since_seconds{peer="alpha",peer_key="A="} 1.7977608605e+09
+qnet_peer_state_since_seconds{peer="B=",peer_key="B="} 1.7977608005e+09
+qnet_peer_state_since_seconds{peer="gamma",peer_key="C="} 1.7977608005e+09
+# HELP qnet_peer_rtt_seconds Smoothed round-trip time of the direct connection in use; absent without one.
+# TYPE qnet_peer_rtt_seconds gauge
+qnet_peer_rtt_seconds{peer="alpha",peer_key="A="} 0.0215
+qnet_peer_rtt_seconds{peer="gamma",peer_key="C="} 0.001
+# HELP qnet_peer_rtt_min_seconds Minimum round-trip time of the direct connection in use; absent without one.
+# TYPE qnet_peer_rtt_min_seconds gauge
+qnet_peer_rtt_min_seconds{peer="alpha",peer_key="A="} 0.02
+qnet_peer_rtt_min_seconds{peer="gamma",peer_key="C="} 0.001
+# HELP qnet_peer_rtt_deviation_seconds Mean deviation of the round-trip time of the direct connection in use; absent without one.
+# TYPE qnet_peer_rtt_deviation_seconds gauge
+qnet_peer_rtt_deviation_seconds{peer="alpha",peer_key="A="} 0.00075
+qnet_peer_rtt_deviation_seconds{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_connects_total Times the peer came up.
+# TYPE qnet_peer_connects_total counter
+qnet_peer_connects_total{peer="alpha",peer_key="A="} 2
+qnet_peer_connects_total{peer="B=",peer_key="B="} 0
+qnet_peer_connects_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_receive_bytes_total Bytes of the peer's own packets received, direct or through a relay.
+# TYPE qnet_peer_receive_bytes_total counter
+qnet_peer_receive_bytes_total{peer="alpha",peer_key="A="} 1536
+qnet_peer_receive_bytes_total{peer="B=",peer_key="B="} 0
+qnet_peer_receive_bytes_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_receive_packets_total The peer's own packets received, direct or through a relay.
+# TYPE qnet_peer_receive_packets_total counter
+qnet_peer_receive_packets_total{peer="alpha",peer_key="A="} 3
+qnet_peer_receive_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_receive_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_transmit_bytes_total Bytes of packets sent to the peer, direct or through a relay.
+# TYPE qnet_peer_transmit_bytes_total counter
+qnet_peer_transmit_bytes_total{peer="alpha",peer_key="A="} 5242880
+qnet_peer_transmit_bytes_total{peer="B=",peer_key="B="} 0
+qnet_peer_transmit_bytes_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_transmit_packets_total Packets sent to the peer, direct or through a relay.
+# TYPE qnet_peer_transmit_packets_total counter
+qnet_peer_transmit_packets_total{peer="alpha",peer_key="A="} 9
+qnet_peer_transmit_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_transmit_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_relayed_receive_bytes_total Bytes the peer's connection carried in for other peers.
+# TYPE qnet_peer_relayed_receive_bytes_total counter
+qnet_peer_relayed_receive_bytes_total{peer="alpha",peer_key="A="} 100
+qnet_peer_relayed_receive_bytes_total{peer="B=",peer_key="B="} 0
+qnet_peer_relayed_receive_bytes_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_relayed_receive_packets_total Packets the peer's connection carried in for other peers.
+# TYPE qnet_peer_relayed_receive_packets_total counter
+qnet_peer_relayed_receive_packets_total{peer="alpha",peer_key="A="} 1
+qnet_peer_relayed_receive_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_relayed_receive_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_relayed_transmit_bytes_total Bytes the peer's connection carried out for other peers.
+# TYPE qnet_peer_relayed_transmit_bytes_total counter
+qnet_peer_relayed_transmit_bytes_total{peer="alpha",peer_key="A="} 2048
+qnet_peer_relayed_transmit_bytes_total{peer="B=",peer_key="B="} 0
+qnet_peer_relayed_transmit_bytes_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_relayed_transmit_packets_total Packets the peer's connection carried out for other peers.
+# TYPE qnet_peer_relayed_transmit_packets_total counter
+qnet_peer_relayed_transmit_packets_total{peer="alpha",peer_key="A="} 2
+qnet_peer_relayed_transmit_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_relayed_transmit_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_fragmented_packets_total Packets sent to the peer as fragments.
+# TYPE qnet_peer_fragmented_packets_total counter
+qnet_peer_fragmented_packets_total{peer="alpha",peer_key="A="} 1
+qnet_peer_fragmented_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_fragmented_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_ecn_marked_packets_total Packets to the peer marked Congestion Experienced by the send queue.
+# TYPE qnet_peer_ecn_marked_packets_total counter
+qnet_peer_ecn_marked_packets_total{peer="alpha",peer_key="A="} 2
+qnet_peer_ecn_marked_packets_total{peer="B=",peer_key="B="} 0
+qnet_peer_ecn_marked_packets_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_quic_packets_sent_total QUIC packets sent to the peer, over all its connections.
+# TYPE qnet_peer_quic_packets_sent_total counter
+qnet_peer_quic_packets_sent_total{peer="alpha",peer_key="A="} 1000
+qnet_peer_quic_packets_sent_total{peer="B=",peer_key="B="} 0
+qnet_peer_quic_packets_sent_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_quic_packets_lost_total QUIC packets to the peer declared lost, over all its connections.
+# TYPE qnet_peer_quic_packets_lost_total counter
+qnet_peer_quic_packets_lost_total{peer="alpha",peer_key="A="} 4
+qnet_peer_quic_packets_lost_total{peer="B=",peer_key="B="} 0
+qnet_peer_quic_packets_lost_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_punch_attempts_total Hole punching dials made on introductions.
+# TYPE qnet_peer_punch_attempts_total counter
+qnet_peer_punch_attempts_total{peer="alpha",peer_key="A="} 0
+qnet_peer_punch_attempts_total{peer="B=",peer_key="B="} 3
+qnet_peer_punch_attempts_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_punch_successes_total Hole punching attempts that ended with a direct connection.
+# TYPE qnet_peer_punch_successes_total counter
+qnet_peer_punch_successes_total{peer="alpha",peer_key="A="} 0
+qnet_peer_punch_successes_total{peer="B=",peer_key="B="} 1
+qnet_peer_punch_successes_total{peer="gamma",peer_key="C="} 0
+# HELP qnet_peer_drops_total Packets and datagrams of the peer dropped, by reason.
+# TYPE qnet_peer_drops_total counter
+qnet_peer_drops_total{peer="alpha",peer_key="A=",reason="no-route"} 0
+qnet_peer_drops_total{peer="alpha",peer_key="A=",reason="spoofed-source"} 3
+qnet_peer_drops_total{peer="B=",peer_key="B=",reason="no-route"} 0
+qnet_peer_drops_total{peer="B=",peer_key="B=",reason="spoofed-source"} 0
+qnet_peer_drops_total{peer="gamma",peer_key="C=",reason="no-route"} 0
+qnet_peer_drops_total{peer="gamma",peer_key="C=",reason="spoofed-source"} 0
+# HELP qnet_peer_queue_packets Packets waiting in the peer's send queue.
+# TYPE qnet_peer_queue_packets gauge
+qnet_peer_queue_packets{peer="alpha",peer_key="A="} 5
+qnet_peer_queue_packets{peer="B=",peer_key="B="} 0
+qnet_peer_queue_packets{peer="gamma",peer_key="C="} 0

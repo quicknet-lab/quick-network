@@ -120,6 +120,12 @@ func TestRules(t *testing.T) {
 		{"port zero", replace(t, "ListenPort     = 443", "ListenPort = 0"), "not a port"},
 		{"port too big", replace(t, "ListenPort     = 443", "ListenPort = 65536"), "not a port"},
 		{"port text", replace(t, "ListenPort     = 443", "ListenPort = quic"), "not a port"},
+		{"metrics port empty", replace(t, "MTU            = 1280", "MetricsPort ="), "MetricsPort: \"\" is not a port"},
+		{"metrics port zero", replace(t, "MTU            = 1280", "MetricsPort = 0"), "MetricsPort: \"0\" is not a port"},
+		{"metrics port too big", replace(t, "MTU            = 1280", "MetricsPort = 65536"), "MetricsPort: \"65536\" is not a port"},
+		{"metrics port text", replace(t, "MTU            = 1280", "MetricsPort = http"), "MetricsPort: \"http\" is not a port"},
+		{"metrics port negative", replace(t, "MTU            = 1280", "MetricsPort = -1"), "MetricsPort: \"-1\" is not a port"},
+		{"metrics port twice", replace(t, "MTU            = 1280", "MetricsPort = 9101\nMetricsPort = 9102"), "MetricsPort set twice"},
 		{"mtu too small", replace(t, "MTU            = 1280", "MTU = 575"), "MTU"},
 		{"mtu too big", replace(t, "MTU            = 1280", "MTU = 1421"), "MTU"},
 
@@ -273,6 +279,26 @@ func TestPunch(t *testing.T) {
 		if _, err := Parse([]byte(tt.conf)); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: error %v, want %q", tt.name, err, tt.want)
 		}
+	}
+}
+
+func TestMetricsPort(t *testing.T) {
+	cfg, err := Parse([]byte(base(t)))
+	if err != nil || cfg.Interface.MetricsPort != 0 {
+		t.Fatalf("absent: %v, MetricsPort = %d", err, cfg.Interface.MetricsPort)
+	}
+	cfg, err = Parse([]byte(replace(t, "MTU            = 1280", "MetricsPort = 9101")))
+	if err != nil || cfg.Interface.MetricsPort != 9101 {
+		t.Fatalf("9101: %v, MetricsPort = %d", err, cfg.Interface.MetricsPort)
+	}
+	// TCP and UDP: the same number as ListenPort is fine.
+	cfg, err = Parse([]byte(replace(t, "MTU            = 1280", "MetricsPort = 443")))
+	if err != nil || cfg.Interface.MetricsPort != 443 {
+		t.Fatalf("443: %v, MetricsPort = %d", err, cfg.Interface.MetricsPort)
+	}
+	if _, err := Parse([]byte(replace(t, "Name       = alpha", "Name = alpha\nMetricsPort = 9101"))); err == nil ||
+		!strings.Contains(err.Error(), "unknown key MetricsPort in [Peer]") {
+		t.Fatalf("in a peer: %v", err)
 	}
 }
 

@@ -20,7 +20,7 @@ What qnet does not do:
   relay (see [Relay](#relay)), and then only between members of the network.
 - It carries IPv4 only (TCP, UDP, ICMP, anything else over IPv4).
 
-Status: 1.1.0. Linux amd64 and arm64 (tested on Ubuntu 22.04 and 24.04)
+Status: 1.2.0. Linux amd64 and arm64 (tested on Ubuntu 22.04 and 24.04)
 and macOS on Apple silicon.
 
 ## Install
@@ -118,7 +118,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/io.github.quicknet-lab.qn
   file name included.
 - **Firewall.** If the macOS firewall blocks all incoming connections, the
   Mac cannot take connections from other members: leave out `ListenPort` in
-  its config, so it only dials out.
+  its config, so it only dials out. That setting also keeps other members
+  from reading its [metrics](#metrics).
 
 ## Quick start
 
@@ -246,6 +247,7 @@ others.
 | `MTU` | no | Interface MTU, 576–1420. Default 1280. |
 | `Relay` | no | `true` or `false` (default). `true`: this member forwards packets between its peers that cannot reach each other (see [Relay](#relay)). Needs `ListenPort`. |
 | `Punch` | no | `true` or `false` (default). `true`: this relay tells two peers it forwards between each other's outer address, so they can try to connect directly (see [Hole punching](#hole-punching)). Needs `Relay = true`. |
+| `MetricsPort` | no | TCP port, 1–65535, to serve Prometheus metrics on this member's internal address (see [Metrics](#metrics)). Left out: no metrics endpoint. |
 
 ### `[Peer]` (zero or more, one per other member)
 
@@ -434,6 +436,69 @@ The relay names the address it sees: a member it reaches over a local
 network is named by its local address, which only members on that network
 can reach.
 
+## Metrics
+
+A member serves its counters to Prometheus when its `[Interface]` has a
+`MetricsPort`:
+
+```ini
+[Interface]
+PrivateKeyFile = qnet0.key
+Address        = 10.77.0.1/24
+ListenPort     = 443
+MetricsPort    = 9101
+```
+
+It then serves `http://10.77.0.1:9101/metrics` in the Prometheus text
+format, on its internal address only, never on an outer one. Members of the
+network can read it; a connection from any other address is closed
+unanswered, also one that reaches the internal address through the host's
+outer address. There is no password: firewall the port on `qnet0` if only
+the member that runs Prometheus should read it. If the port cannot be opened,
+qnet does not start. `qnet show` prints the address as `metrics:`.
+
+What it holds:
+
+- **The member:** `qnet_info` (interface, public key, address, version,
+  whether it is a relay and punches), start time, dropped packets that
+  belong to no peer by reason; on a relay the forwarded packets and
+  introductions.
+- **Each peer** (labels `peer`, its `Name` or else its key, and `peer_key`):
+  `qnet_peer_info` (outer endpoint, the relay it is reached through, whether
+  the direct connection was punched); `qnet_peer_state`, one series per
+  state (`up`, `relayed`, `connecting`, `down`) with 1 for the current one;
+  when the state changed and how many times the peer came up; round-trip
+  time (smoothed, minimum, deviation), present only while there is a direct
+  connection; bytes and packets sent and received, its own and those its
+  connection carried for other peers; fragmented and congestion-marked
+  packets; QUIC packets sent and lost; hole punching attempts and
+  successes; drops by reason (as in `qnet show`); the send queue length.
+
+Prometheus runs on a member, or on a host that reaches the network through
+one, and scrapes every member at its internal address. Give each target a
+`member` label: the dashboard below names members by it.
+
+```yaml
+scrape_configs:
+  - job_name: qnet
+    static_configs:
+      - targets: ['10.77.0.1:9101']
+        labels: {member: alpha}
+      - targets: ['10.77.0.2:9101']
+        labels: {member: beta}
+      - targets: ['10.77.0.3:9101']
+        labels: {member: gamma}
+```
+
+A Grafana dashboard is in
+[`deploy/grafana/qnet.json`](deploy/grafana/qnet.json) (Grafana 11 or
+newer): in Grafana, **Dashboards → New → Import**, upload the file and
+choose the Prometheus data source. On top it draws the network: each member
+with its peers, each link as direct (with its round-trip time), through a
+relay or down, and a table of every member's peers; below, state over time,
+round-trip time, QUIC loss, traffic, relay load, drops, send queues and hole
+punching.
+
 ## Commands
 
 | Command | Does |
@@ -442,7 +507,7 @@ can reach.
 | `qnet pubkey` | Reads a private key on stdin, prints its public key. |
 | `qnet up [--debug] <ifname\|config path>` | Runs the interface in the foreground until SIGINT or SIGTERM, then removes it. `--debug` adds debug logs. |
 | `qnet down <ifname>` | Stops a running interface and waits until it is removed. |
-| `qnet show [ifname]` | Per interface: public key, address, port, and on a relay the forwarded packets and introductions. Per peer: state (`up`, `relayed`, `connecting`, `down`), endpoint (or the relay it is reached through; `direct (punched)` after hole punching), round-trip time, hole punching attempts and successes, traffic with the peer itself, traffic its connection carried for other peers, fragmented packets, packets marked for congestion and dropped packets by reason. Without `ifname`: every running interface. |
+| `qnet show [ifname]` | Per interface: public key, address, port, metrics address, and on a relay the forwarded packets and introductions. Per peer: state (`up`, `relayed`, `connecting`, `down`), endpoint (or the relay it is reached through; `direct (punched)` after hole punching), round-trip time, hole punching attempts and successes, traffic with the peer itself, traffic its connection carried for other peers, fragmented packets, packets marked for congestion and dropped packets by reason. Without `ifname`: every running interface. |
 | `qnet version` | Version, commit and build details. |
 
 `down` and `show` talk to the running daemon over `/run/qnet/<ifname>.sock`
@@ -539,7 +604,8 @@ macOS asks for ECN already: `sysctl net.inet.tcp.ecn` prints `1`.
   published anywhere: it is known only to the members whose configs list it,
   and to the networks on the path. With hole punching, a relay also tells a
   member the outer address of each member it exchanges traffic with through
-  that relay.
+  that relay. A member with `MetricsPort` shows its peers' outer addresses
+  to every member that reads its [metrics](#metrics).
 - **The control socket** `/run/qnet/<ifname>.sock` (`/var/run/qnet` on
   macOS) is for root only (mode 0600 in a 0700 directory, and the daemon
   checks the caller's user id).

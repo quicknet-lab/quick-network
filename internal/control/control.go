@@ -57,6 +57,9 @@ type Show struct {
 	Forwarded  uint64 `json:"forwarded,omitempty"` // packets it forwarded
 	// Pairs of peers it introduced to each other.
 	Introductions uint64            `json:"introductions,omitempty"`
+	Metrics       string            `json:"metrics,omitempty"` // the metrics endpoint's address, if any
+	Version       string            `json:"version"`
+	Started       time.Time         `json:"started"`
 	Drops         map[string]uint64 `json:"drops,omitempty"` // drops that belong to no peer
 	Peers         []Peer            `json:"peers"`
 }
@@ -88,6 +91,17 @@ type Peer struct {
 	RelayTxBytes   uint64            `json:"relay_tx_bytes,omitempty"`
 	RelayTxPackets uint64            `json:"relay_tx_packets,omitempty"`
 	Drops          map[string]uint64 `json:"drops,omitempty"`
+
+	// The minimum and mean deviation of RTT, on the direct connection in
+	// use; zero without one.
+	RTTMin       time.Duration `json:"rtt_min_ns,omitempty"`
+	RTTDeviation time.Duration `json:"rtt_deviation_ns,omitempty"`
+	// QUIC packets sent to the peer and declared lost, over all its
+	// connections since the start.
+	QUICPacketsSent uint64 `json:"quic_packets_sent"`
+	QUICPacketsLost uint64 `json:"quic_packets_lost"`
+	Connects        uint64 `json:"connects"` // times the peer came up
+	Queue           int    `json:"queue"`    // packets waiting in its send queue
 }
 
 // Handler serves the commands.

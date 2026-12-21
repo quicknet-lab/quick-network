@@ -83,7 +83,7 @@ func TestPrintShow(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.Local)
 	var b bytes.Buffer
 	printShow(&b, &control.Show{
-		Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24", ListenPort: 443, Relay: true, Punch: true, Forwarded: 7,
+		Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24", ListenPort: 443, Metrics: "10.77.0.1:9101", Relay: true, Punch: true, Forwarded: 7,
 		Introductions: 2,
 		Drops:         map[string]uint64{"not-ipv4": 4, "no-route": 2},
 		Peers: []control.Peer{
@@ -99,7 +99,7 @@ func TestPrintShow(t *testing.T) {
 		},
 	}, now)
 	for _, want := range []string{
-		"interface: qnet0\n", "listening port: 443", "drops: no-route 2, not-ipv4 4",
+		"interface: qnet0\n", "listening port: 443\n  metrics: 10.77.0.1:9101\n", "drops: no-route 2, not-ipv4 4",
 		"peer: alpha\n", "endpoint: 198.51.100.7:443", "state: up since 2026-12-18 11:58:30 (1m30s ago)",
 		"rtt: 1.23ms", "1.50 KiB received (3 packets), 5.00 MiB sent (9 packets)", "fragmented packets: 1",
 		"drops: spoofed-source 3", "peer: B=\n", "relay: on, 7 packets forwarded, 2 introductions\n",
@@ -111,5 +111,12 @@ func TestPrintShow(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, b.String())
 		}
+	}
+
+	// No metrics endpoint, no line.
+	b.Reset()
+	printShow(&b, &control.Show{Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24"}, now)
+	if strings.Contains(b.String(), "metrics") {
+		t.Errorf("metrics line without an endpoint:\n%s", b.String())
 	}
 }

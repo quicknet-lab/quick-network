@@ -296,6 +296,47 @@ func TestDuplicateConnections(t *testing.T) {
 	exchange(t, a, b)
 }
 
+func TestStats(t *testing.T) {
+	// Packet counts keep growing across connections that close or are
+	// replaced; RTTs exist only while a connection is up.
+	privA, keyA := newKey(t)
+	privB, keyB := newKey(t)
+	a := start(t, privA, true, keyB)
+	b := start(t, privB, true, keyA)
+	if st := a.tr.Stats(keyB); st != (Stats{}) {
+		t.Fatalf("before any connection: %+v", st)
+	}
+	if err := dial(t, a, b); err != nil {
+		t.Fatal(err)
+	}
+	exchange(t, a, b)
+	st := a.tr.Stats(keyB)
+	if st.RTT <= 0 || st.MinRTT <= 0 || st.MinRTT > st.RTT+st.RTTDeviation || st.PacketsSent == 0 {
+		t.Fatalf("connected: %+v", st)
+	}
+	prev := st.PacketsSent
+
+	// Replaced by a new dial in the same direction.
+	if err := dial(t, a, b); err != nil {
+		t.Fatal(err)
+	}
+	exchange(t, a, b)
+	if st = a.tr.Stats(keyB); st.PacketsSent <= prev {
+		t.Fatalf("after a replacing dial: sent %d, was %d", st.PacketsSent, prev)
+	}
+	prev = st.PacketsSent
+
+	sendConn(t, a, keyB).CloseWithError(0, "")
+	eventually(t, "a down", func() bool { return !a.tr.Connected(keyB) })
+	st = a.tr.Stats(keyB)
+	if st.RTT != 0 || st.MinRTT != 0 || st.RTTDeviation != 0 || st.PacketsSent < prev || st.PacketsLost > st.PacketsSent {
+		t.Fatalf("after close: %+v, sent was %d", st, prev)
+	}
+	if st := a.tr.Stats(Key{}); st != (Stats{}) {
+		t.Fatalf("unknown peer: %+v", st)
+	}
+}
+
 func TestOneConnectionPerDirection(t *testing.T) {
 	// A peer that dials again replaces its older
 	// connection on both sides, so it cannot pile up connections.
