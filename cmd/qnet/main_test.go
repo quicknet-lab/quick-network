@@ -85,7 +85,7 @@ func TestPrintShow(t *testing.T) {
 	printShow(&b, &control.Show{
 		Interface: "qnet0", PublicKey: "OWN=", Address: "10.77.0.1/24", ListenPort: 443, Relay: true, Punch: true, Forwarded: 7,
 		Introductions: 2,
-		Drops: map[string]uint64{"not-ipv4": 4, "no-route": 2},
+		Drops:         map[string]uint64{"not-ipv4": 4, "no-route": 2},
 		Peers: []control.Peer{
 			{Name: "alpha", PublicKey: "A=", Endpoint: "198.51.100.7:443", State: "up", Since: now.Add(-90 * time.Second),
 				RTT: 1234 * time.Microsecond, RxBytes: 1536, RxPackets: 3, TxBytes: 5 << 20, TxPackets: 9, Fragmented: 1,

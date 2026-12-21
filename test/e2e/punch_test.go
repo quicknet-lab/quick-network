@@ -168,12 +168,14 @@ func TestHolePunching(t *testing.T) {
 	}
 
 	// The direct path between the two NATs dies: after the idle timeout the
-	// pair is back on R. The punch R starts then fails while the path is
-	// still cut; once it is back, a later introduction punches again.
+	// pair is back on R. Each side times out on its own clock, so wait for
+	// both: until B's direct connection times out too, B still answers over
+	// it and the answers are lost. The punch R starts then fails while the
+	// path is still cut; once it is back, a later introduction punches again.
 	natA.block(natB.outer, true)
 	a.waitFor("fall back to r", 30*time.Second, func() bool {
 		a.ping(b.inner)
-		return a.peer("b").State == "relayed"
+		return a.peer("b").State == "relayed" && b.peer("a").State == "relayed"
 	})
 	if !a.ping(b.inner) {
 		t.Fatal("a: no ping to b through r after the fallback")
